@@ -236,6 +236,15 @@ fn symbol(library: &CStr, name: &CStr) -> Option<*mut c_void> {
     }
 }
 
+/// For the program: a picture was saved here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tabraw_saved(path: *const c_char) {
+    let path = unsafe { CStr::from_ptr(path) }.to_string_lossy();
+    if let Some(a) = &*ACTIVITY.lock().unwrap() {
+        a.call_object("onSaved", "(Ljava/lang/String;)V", &[], |env| Ok(env.new_string(path)?.into()));
+    }
+}
+
 /// For the program: what is under the pointer, see [`crate::fingers::set_under`].
 #[unsafe(no_mangle)]
 pub extern "C" fn tabraw_under(kinds: c_int, step_x: f64, step_y: f64) {

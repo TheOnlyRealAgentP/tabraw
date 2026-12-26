@@ -469,6 +469,11 @@ public class MainActivity extends Activity implements Native.Listener {
 
     /** Hands exported pictures to Android's share sheet: Quick Share, mail, messages. */
     @Override
+    public void saved(String path) {
+        android.media.MediaScannerConnection.scanFile(getApplicationContext(), new String[] {path}, null, null);
+    }
+
+    @Override
     public void share(String[] paths) {
         ArrayList<Uri> uris = new ArrayList<>();
         try {

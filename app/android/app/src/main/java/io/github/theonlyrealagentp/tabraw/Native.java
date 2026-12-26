@@ -15,6 +15,7 @@ final class Native {
         void cursor(int[] pixels, int kind, int width, int height, int x, int y);
         void openUri(String uri);
         void share(String[] paths);
+        void saved(String path);
     }
 
     static volatile Listener listener;
@@ -77,6 +78,12 @@ final class Native {
     private static void onShare(String[] paths) {
         Listener l = listener;
         if (l != null) l.share(paths);
+    }
+
+    @SuppressWarnings("unused")
+    private static void onSaved(String path) {
+        Listener l = listener;
+        if (l != null) l.saved(path);
     }
 
     private Native() {}
