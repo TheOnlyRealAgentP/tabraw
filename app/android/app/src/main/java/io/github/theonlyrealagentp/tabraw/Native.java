@@ -1,0 +1,83 @@
+package io.github.theonlyrealagentp.tabraw;
+
+import android.view.Surface;
+
+/** The display server and the program it shows, both in libtabraw.so (port/app/rust). */
+final class Native {
+    static {
+        System.loadLibrary("tabraw");
+    }
+
+    /** What the program asks for. Called on the server's thread. */
+    interface Listener {
+        void keyboard(boolean show, boolean digits);
+        void clipboard(String text);
+        void cursor(int[] pixels, int kind, int width, int height, int x, int y);
+        void openUri(String uri);
+        void share(String[] paths);
+    }
+
+    static volatile Listener listener;
+
+    /** Not Os.setenv: on emulators that translate ARM code, Java has an environment of its own. */
+    static native void setenv(String name, String value);
+    static native boolean startServer(String socket, int width, int height, int scale, int mmX, int mmY, int refreshMhz);
+    /** Runs the program until it ends. */
+    static native int run(String library, String[] args);
+    /** Opens a picture or a folder in the running program. */
+    static native void open(String path);
+    static native void setSurface(Surface surface);
+    static native void resize(int width, int height, int scale, int refreshMhz);
+    static native void touch(int what, int id, float x, float y, long time);
+    static native void pen(float x, float y, float pressure, float tilt, float direction, int flags, long time);
+    static native void penOut(long time);
+    static native void pointerMove(float x, float y, long time);
+    static native void pointerButton(int button, boolean pressed, long time);
+    static native void pointerScroll(float x, float y, long time);
+    static native void pointerLeave();
+    static native void key(int code, boolean pressed, long time);
+    static native void text(int what, String text);
+    static native void covered(int height);
+    static native void closeWindow();
+
+    static final int DOWN = 0, MOVE = 1, UP = 2, FRAME = 3, CANCEL = 4;
+    static final int TYPED = 0, COMPOSING = 1, CLIPBOARD = 2;
+
+    @SuppressWarnings("unused")
+    private static void onKeyboard(boolean show, boolean digits) {
+        Listener l = listener;
+        if (l != null) l.keyboard(show, digits);
+    }
+
+    @SuppressWarnings("unused")
+    private static void onClipboard(String text) {
+        Listener l = listener;
+        if (l != null) l.clipboard(text);
+    }
+
+    @SuppressWarnings("unused")
+    private static void onCursor(int[] pixels, int kind, int width, int height, int x, int y) {
+        Listener l = listener;
+        if (l != null) l.cursor(pixels, kind, width, height, x, y);
+    }
+
+    @SuppressWarnings("unused")
+    private static void onTitle(String title) {}
+
+    @SuppressWarnings("unused")
+    private static void onFinished() {}
+
+    @SuppressWarnings("unused")
+    private static void onOpenUri(String uri) {
+        Listener l = listener;
+        if (l != null) l.openUri(uri);
+    }
+
+    @SuppressWarnings("unused")
+    private static void onShare(String[] paths) {
+        Listener l = listener;
+        if (l != null) l.share(paths);
+    }
+
+    private Native() {}
+}

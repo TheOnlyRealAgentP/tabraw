@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for intltool-merge. It only makes the Linux menu entry, which an Android app doesn't have: copy it untranslated.
+for a; do in=$out; out=$a; done
+exec sed 's/^_//' "$in" > "$out"

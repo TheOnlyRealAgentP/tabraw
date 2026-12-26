@@ -1,0 +1,465 @@
+package io.github.theonlyrealagentp.tabraw;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.system.Os;
+import android.util.Log;
+import android.view.Display;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.security.KeyStore;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+/** The one window: starts the display server and the program in it, and keeps both when Android rebuilds this activity. */
+public class MainActivity extends Activity implements Native.Listener {
+    private static final String TAG = "tabraw";
+    private static boolean started;
+
+    private Screen screen;
+    private KeyBar keys;
+    private ClipboardManager clipboard;
+    private long clipSeen;
+    private String clipOwn = "";
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (!SetupActivity.isReady(this)) {
+            // Started from "recents" after an update: unpack first.
+            startActivity(new Intent(this, SetupActivity.class));
+            finish();
+            return;
+        }
+        Native.listener = this;
+        clipboard = getSystemService(ClipboardManager.class);
+        screen = new Screen(this, this::sized);
+        keys = new KeyBar(this, screen);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xff202020);
+        root.addView(screen);
+        root.addView(keys, keys.place());
+        setContentView(root);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            // Beside the camera, and beside the bars when they are shown (DeX, split screen).
+            Insets safe = insets.getInsets(WindowInsets.Type.displayCutout() | WindowInsets.Type.systemBars());
+            root.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
+            if (started) Native.covered(Math.max(0, keyboard.bottom - safe.bottom));
+            keys.raise(Math.max(0, keyboard.bottom - safe.bottom));
+            return WindowInsets.CONSUMED;
+        });
+        fastest();
+        hideBars();
+        screen.requestFocus();
+        clipboard.addPrimaryClipChangedListener(this::readClipboard);
+        if (started && state == null) openFrom(getIntent());
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (Native.listener == this) Native.listener = null;
+        super.onDestroy();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        openFrom(intent);
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        fastest();
+        keys.update();
+        if (started && screen.getWidth() > 0) sized(screen.getWidth(), screen.getHeight());
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (screen == null) return;
+        if (focus) {
+            hideBars();
+            readClipboard();
+        } else {
+            screen.releaseKeys();
+        }
+    }
+
+    private void hideBars() {
+        WindowInsetsController bars = getWindow().getInsetsController();
+        if (bars == null) return;
+        bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        bars.hide(WindowInsets.Type.systemBars());
+    }
+
+    /** 120 Hz where the screen has it. */
+    private void fastest() {
+        Display display = getDisplay();
+        if (display == null) return;
+        Display.Mode now = display.getMode(), best = now;
+        for (Display.Mode m : display.getSupportedModes()) {
+            if (m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight() && m.getRefreshRate() > best.getRefreshRate()) best = m;
+        }
+        WindowManager.LayoutParams p = getWindow().getAttributes();
+        if (p.preferredDisplayModeId != best.getModeId()) {
+            p.preferredDisplayModeId = best.getModeId();
+            getWindow().setAttributes(p);
+        }
+    }
+
+    private int refresh() {
+        Display display = getDisplay();
+        return display == null ? 60000 : Math.max(30000, Math.round(display.getRefreshRate() * 1000));
+    }
+
+    /** Whole steps only: 1 or 2 for tablets. The panels need about 1150 units side by side. */
+    private int scaleFor(int width) {
+        float wanted = getResources().getDisplayMetrics().densityDpi / 160f;
+        return Math.max(1, Math.min(Math.round(wanted), Math.max(1, width / 1150)));
+    }
+
+    private void sized(int width, int height) {
+        int scale = scaleFor(width);
+        if (started) {
+            Native.resize(width, height, scale, refresh());
+            return;
+        }
+        started = true;
+        try {
+            environment(scale);
+        } catch (Exception e) {
+            failed(e.toString());
+            return;
+        }
+        float dpi = getResources().getDisplayMetrics().densityDpi;
+        if (!Native.startServer("w", width, height, scale, Math.round(width / dpi * 25.4f), Math.round(height / dpi * 25.4f), refresh())) {
+            failed("display server");
+            return;
+        }
+        List<String> args = arguments();
+        String library = getApplicationInfo().nativeLibraryDir + "/libdarktable_main.so";
+        // The program expects the large stack that a main thread has on Linux.
+        new Thread(null, () -> {
+            int result = Native.run(library, args.toArray(new String[0]));
+            Log.i(TAG, "The program ended with " + result);
+            if (result == 0) {
+                runOnUiThread(this::finishAndRemoveTask);
+                android.os.SystemClock.sleep(400);
+                Runtime.getRuntime().halt(0);
+            }
+            MainActivity now = (MainActivity) Native.listener;
+            if (now != null) now.runOnUiThread(() -> now.failed("code " + result));
+        }, "darktable", 64L << 20).start();
+    }
+
+    private void failed(String why) {
+        Log.e(TAG, "Not started: " + why);
+        new AlertDialog.Builder(this).setTitle(R.string.failed_title).setMessage(getString(R.string.failed, why)).setCancelable(false)
+            .setPositiveButton(R.string.setup_close, (d, w) -> {
+                finishAndRemoveTask();
+                Runtime.getRuntime().halt(1);
+            }).show();
+    }
+
+    // Where the program finds its files
+
+    private File runtime() {
+        return SetupActivity.extractDir(this);
+    }
+
+    private File home() {
+        return new File(getFilesDir(), "home");
+    }
+
+    private static File folder(File f) throws IOException {
+        return Files.createDirectories(f.toPath()).toFile();
+    }
+
+    private static void write(File f, String text) throws IOException {
+        Files.write(f.toPath(), text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void environment(int scale) throws Exception {
+        File run = runtime(), home = folder(home()), share = new File(run, "share");
+        File config = folder(new File(home, ".config")), sockets = folder(new File(getCacheDir(), "run")), temp = folder(new File(getCacheDir(), "tmp"));
+        String libs = getApplicationInfo().nativeLibraryDir;
+        Files.deleteIfExists(new File(sockets, "w").toPath());
+        Files.deleteIfExists(new File(sockets, "w.lock").toPath());
+        linkPlugins(libs);
+
+        File gio = folder(new File(run, "gio"));
+        link(new File(gio, "libgioopenssl.so"), libs + "/libgioopenssl.so");
+        write(new File(run, "loaders.cache"), "\"" + libs + "/libpixbufloader-svg.so\"\n\"svg\" 6 \"gdk-pixbuf\" \"Scalable Vector Graphics\" \"LGPL\"\n"
+            + "\"image/svg+xml\" \"image/svg\" \"image/svg-xml\" \"image/vnd.adobe.svg+xml\" \"text/xml-svg\" \"image/svg+xml-compressed\" \"\"\n"
+            + "\"svg\" \"svgz\" \"svg.gz\" \"\"\n\" <svg\" \"*    \" 100\n\" <!DOCTYPE svg\" \"*             \" 100\n\n");
+        write(new File(config, "user-dirs.dirs"), userFolders());
+        File certificates = new File(folder(new File(share, "curl")), "curl-ca-bundle.crt");
+        if (!certificates.isFile()) certificates(certificates);
+
+        // Text a little smaller or larger where the screen lies between two whole steps.
+        int dpi = Math.round(96f * Math.max(0.9f, Math.min(1.5f, getResources().getDisplayMetrics().densityDpi / 160f / scale)));
+        File gtk = folder(new File(config, "gtk-3.0"));
+        write(new File(gtk, "settings.ini"), "[Settings]\ngtk-icon-theme-name=Adwaita\ngtk-cursor-theme-name=Adwaita\ngtk-font-name=Roboto 10\ngtk-xft-dpi=" + dpi * 1024
+            + "\ngtk-xft-antialias=1\ngtk-xft-hinting=0\ngtk-enable-animations=1\ngtk-application-prefer-dark-theme=1\n");
+        File settings = new File(folder(new File(config, "darktable")), "darktablerc");
+        // The graphics chip is off until it is known to give the same pictures; Preferences > Processing turns it on.
+        if (!settings.isFile()) write(settings, "opencl=FALSE\n");
+
+        Locale locale = getResources().getConfiguration().getLocales().get(0);
+        String[][] env = {
+            {"HOME", home.getPath()}, {"XDG_RUNTIME_DIR", sockets.getPath()}, {"XDG_CONFIG_HOME", config.getPath()}, {"XDG_CACHE_HOME", folder(new File(home, ".cache")).getPath()},
+            {"XDG_DATA_HOME", folder(new File(home, ".local/share")).getPath()}, {"XDG_DATA_DIRS", share.getPath()}, {"TMPDIR", temp.getPath()},
+            {"WAYLAND_DISPLAY", "w"}, {"GDK_BACKEND", "wayland"}, {"GTK_IM_MODULE", "wayland"}, {"XKB_CONFIG_ROOT", new File(run, "xkb").getPath()},
+            {"XCURSOR_PATH", new File(share, "icons").getPath()}, {"GSETTINGS_SCHEMA_DIR", new File(share, "glib-2.0/schemas").getPath()}, {"GSETTINGS_BACKEND", "keyfile"},
+            {"GDK_PIXBUF_MODULE_FILE", new File(run, "loaders.cache").getPath()}, {"FONTCONFIG_FILE", new File(run, "fonts.conf").getPath()},
+            {"GIO_MODULE_DIR", gio.getPath()}, {"SSL_CERT_FILE", certificates.getPath()}, {"NO_AT_BRIDGE", "1"},
+            // Android decides which cores an app gets, and changes it while the app runs.
+            {"KMP_AFFINITY", "disabled"},
+            {"LANG", locale.getLanguage() + "_" + locale.getCountry() + ".UTF-8"},
+        };
+        for (String[] e : env) Native.setenv(e[0], e[1]);
+    }
+
+    /** Android keeps all libraries in one folder; the program looks for its plug-ins in several. */
+    private void linkPlugins(String libs) throws Exception {
+        File root = new File(runtime(), "lib/darktable");
+        for (String line : Files.readAllLines(new File(runtime(), "plugins.txt").toPath())) {
+            String[] part = line.split(" ");
+            File at = new File(root, part[0]);
+            folder(at.getParentFile());
+            link(at, libs + "/" + part[1]);
+        }
+    }
+
+    private static void link(File at, String target) throws Exception {
+        try {
+            if (target.equals(Os.readlink(at.getPath()))) return;
+        } catch (android.system.ErrnoException e) {
+            // Not there yet.
+        }
+        Files.deleteIfExists(at.toPath());
+        Os.symlink(target, at.getPath());
+    }
+
+    private String userFolders() {
+        StringBuilder s = new StringBuilder();
+        String[][] all = {{"PICTURES", Environment.DIRECTORY_PICTURES}, {"DOWNLOAD", Environment.DIRECTORY_DOWNLOADS}, {"DOCUMENTS", Environment.DIRECTORY_DOCUMENTS},
+            {"MUSIC", Environment.DIRECTORY_MUSIC}, {"VIDEOS", Environment.DIRECTORY_MOVIES}};
+        for (String[] a : all) s.append("XDG_").append(a[0]).append("_DIR=\"").append(folderFor(a[1])).append("\"\n");
+        return s.append("XDG_DESKTOP_DIR=\"").append(folderFor(Environment.DIRECTORY_DOWNLOADS)).append("\"\n").toString();
+    }
+
+    private String folderFor(String kind) {
+        if (Environment.isExternalStorageManager()) return Environment.getExternalStoragePublicDirectory(kind).getPath();
+        File own = getExternalFilesDir(kind);
+        return (own == null ? new File(home(), kind) : own).getPath();
+    }
+
+    /** The certificates Android trusts, for map tiles and web albums. */
+    private static void certificates(File out) throws Exception {
+        KeyStore store = KeyStore.getInstance("AndroidCAStore");
+        store.load(null);
+        StringBuilder s = new StringBuilder();
+        java.util.Base64.Encoder encoder = java.util.Base64.getMimeEncoder(64, new byte[] {'\n'});
+        for (String name : Collections.list(store.aliases())) {
+            java.security.cert.Certificate c = store.getCertificate(name);
+            if (c != null) s.append("-----BEGIN CERTIFICATE-----\n").append(encoder.encodeToString(c.getEncoded())).append("\n-----END CERTIFICATE-----\n");
+        }
+        write(out, s.toString());
+    }
+
+    private List<String> arguments() {
+        File run = runtime(), home = home();
+        List<String> a = new ArrayList<>(List.of("darktable",
+            "--datadir", new File(run, "share/darktable").getPath(), "--moduledir", new File(run, "lib/darktable").getPath(), "--localedir", new File(run, "share/locale").getPath(),
+            "--configdir", new File(home, ".config/darktable").getPath(), "--cachedir", new File(home, ".cache/darktable").getPath(), "--tmpdir", new File(getCacheDir(), "tmp").getPath()));
+        a.addAll(files(getIntent()));
+        return a;
+    }
+
+    // Pictures from other apps
+
+    private void openFrom(Intent intent) {
+        List<String> files = files(intent);
+        for (String f : files) Native.open(f);
+    }
+
+    @SuppressWarnings("deprecation")
+    private List<String> files(Intent intent) {
+        List<Uri> uris = new ArrayList<>();
+        try {
+            if (intent == null || intent.getAction() == null) return List.of();
+            switch (intent.getAction()) {
+                case Intent.ACTION_VIEW: case Intent.ACTION_EDIT:
+                    if (intent.getData() != null) uris.add(intent.getData());
+                    break;
+                case Intent.ACTION_SEND: {
+                    Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                    if (uri != null) uris.add(uri);
+                    break;
+                }
+                case Intent.ACTION_SEND_MULTIPLE: {
+                    List<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                    if (list != null) uris.addAll(list);
+                    break;
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unreadable request from another app", e);
+        }
+        List<String> files = new ArrayList<>();
+        for (Uri uri : uris) {
+            try {
+                files.add(fileFor(uri));
+            } catch (Exception e) {
+                Log.w(TAG, "Could not open " + uri, e);
+                android.widget.Toast.makeText(this, R.string.not_opened, android.widget.Toast.LENGTH_LONG).show();
+            }
+        }
+        return files;
+    }
+
+    /** The picture itself where it can be reached, so that edits stay with it; otherwise a copy in the app's folder. */
+    private String fileFor(Uri uri) throws IOException {
+        if ("file".equals(uri.getScheme())) {
+            File f = new File(String.valueOf(uri.getPath())).getCanonicalFile();
+            if (!f.canRead() || f.toPath().startsWith(getDataDir().getCanonicalFile().toPath())) throw new IOException("not readable");
+            return f.getPath();
+        }
+        String name = null;
+        String[] columns = {MediaStore.MediaColumns.DATA, OpenableColumns.DISPLAY_NAME};
+        for (String column : columns) {
+            try (Cursor c = getContentResolver().query(uri, new String[] {column}, null, null, null)) {
+                String value = c != null && c.moveToFirst() ? c.getString(0) : null;
+                if (value == null) continue;
+                if (!column.equals(MediaStore.MediaColumns.DATA)) {
+                    name = new File(value).getName();
+                } else if (Environment.isExternalStorageManager() && new File(value).canRead() && value.startsWith("/storage/")) {
+                    return value;
+                }
+            } catch (RuntimeException e) {
+                // Many apps offer only one of the two.
+            }
+        }
+        if (name == null || name.isEmpty()) name = "picture";
+        File to = folder(new File(folderFor(Environment.DIRECTORY_PICTURES), "TabRaw")), file = new File(to, name);
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("empty");
+            File part = new File(to, "." + name + ".part");
+            Files.copy(in, part.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            for (int i = 1; file.exists() && !same(file, part); i++) {
+                int dot = name.lastIndexOf('.');
+                file = new File(to, dot > 0 ? name.substring(0, dot) + "-" + i + name.substring(dot) : name + "-" + i);
+            }
+            Files.move(part.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+        return file.getPath();
+    }
+
+    private static boolean same(File a, File b) throws IOException {
+        if (a.length() != b.length()) return false;
+        try (InputStream x = new java.io.BufferedInputStream(Files.newInputStream(a.toPath()), 1 << 16);
+             InputStream y = new java.io.BufferedInputStream(Files.newInputStream(b.toPath()), 1 << 16)) {
+            for (int c; (c = x.read()) >= 0; ) if (c != y.read()) return false;
+        }
+        return true;
+    }
+
+    // What the program asks for
+
+    @Override
+    public void keyboard(boolean show, boolean digits) {
+        runOnUiThread(() -> screen.keyboard(show, digits));
+    }
+
+    @Override
+    public void cursor(int[] pixels, int kind, int width, int height, int x, int y) {
+        runOnUiThread(() -> screen.setCursor(pixels, kind, width, height, x, y));
+    }
+
+    @Override
+    public void clipboard(String text) {
+        runOnUiThread(() -> {
+            clipOwn = text;
+            clipboard.setPrimaryClip(ClipData.newPlainText("TabRaw", text));
+        });
+    }
+
+    /** Android tells the user whenever an app reads the clipboard, so only do that when something new is on it. */
+    private void readClipboard() {
+        if (!started || !hasWindowFocus() || !clipboard.hasPrimaryClip()) return;
+        ClipDescription what = clipboard.getPrimaryClipDescription();
+        if (what == null || what.getTimestamp() == clipSeen || !what.hasMimeType("text/*")) return;
+        clipSeen = what.getTimestamp();
+        if ("TabRaw".contentEquals(what.getLabel() == null ? "" : what.getLabel())) return;
+        ClipData clip = clipboard.getPrimaryClip();
+        CharSequence text = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).coerceToText(this);
+        if (text != null && text.length() < 1 << 20 && !clipOwn.contentEquals(text)) Native.text(Native.CLIPBOARD, text.toString());
+    }
+
+    @Override
+    public void openUri(String uri) {
+        runOnUiThread(() -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException e) {
+                Log.w(TAG, "No app opens " + uri, e);
+            }
+        });
+    }
+
+    /** Hands exported pictures to Android's share sheet: Quick Share, mail, messages. */
+    @Override
+    public void share(String[] paths) {
+        ArrayList<Uri> uris = new ArrayList<>();
+        try {
+            File shared = folder(new File(getCacheDir(), ShareProvider.FOLDER));
+            File[] old = shared.listFiles();
+            if (old != null) for (File f : old) f.delete();
+            for (String p : paths) {
+                File from = new File(p), to = new File(shared, from.getName());
+                Files.copy(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                uris.add(ShareProvider.uriFor(this, to));
+            }
+        } catch (IOException e) {
+            Log.e(TAG, "Not shared", e);
+        }
+        runOnUiThread(() -> {
+            if (uris.isEmpty()) return;
+            Intent send = new Intent(uris.size() == 1 ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE).setType("image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (uris.size() == 1) send.putExtra(Intent.EXTRA_STREAM, uris.get(0));
+            else send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+            ClipData clip = ClipData.newRawUri(null, uris.get(0));
+            for (int i = 1; i < uris.size(); i++) clip.addItem(new ClipData.Item(uris.get(i)));
+            send.setClipData(clip);
+            startActivity(Intent.createChooser(send, null));
+        });
+    }
+}

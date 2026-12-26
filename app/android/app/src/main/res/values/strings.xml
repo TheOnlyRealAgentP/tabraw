@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">TabRaw</string>
+    <string name="setup_title">Getting ready</string>
+    <string name="setup_text">This happens once after each install or update.</string>
+    <string name="setup_failed_title">Could not finish getting ready</string>
+    <string name="setup_failed">The app needs about 300 MB of free space. Free some up and try again.\n\n%1$s</string>
+    <string name="setup_retry">Try again</string>
+    <string name="setup_close">Close</string>
+    <string name="files_title">Edit photos where they are?</string>
+    <string name="files_reason">Your photos stay in their folders, and your edits are saved next to them. For that, the app needs access to your files. Nothing is uploaded.\n\nWithout it, you can only use photos in the app\'s own folder. You can change this later in Android\'s settings for this app.</string>
+    <string name="files_allow">Open settings</string>
+    <string name="files_later">Not now</string>
+    <string name="failed_title">TabRaw could not start</string>
+    <string name="failed">Please try again. If it keeps happening, report it with this text: %1$s</string>
+    <string name="not_opened">That picture could not be opened</string>
+    <string name="keys">Keys</string>
+    <string name="keyboard">Keyboard</string>
+</resources>

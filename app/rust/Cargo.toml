@@ -1,0 +1,24 @@
+[package]
+name = "tabraw"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Display server that shows a Wayland program inside one Android activity"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+smithay = { version = "0.7", default-features = false, features = ["wayland_frontend", "desktop"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-sys = "0.6"
+libc = "0.2"
+
+[dev-dependencies]
+png = "0.17"
+
+[profile.release]
+lto = "thin"
+panic = "unwind"

@@ -1,0 +1,49 @@
+// Puts the parts that scripts/package.sh has staged into one package.
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace = 'io.github.theonlyrealagentp.tabraw'
+    compileSdkVersion = 36
+    defaultConfig {
+        applicationId = 'io.github.theonlyrealagentp.tabraw'
+        minSdkVersion = 31
+        targetSdkVersion = 36
+        versionCode = project.property('tabVersionCode').toInteger()
+        versionName = project.property('tabVersionName').toString()
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    sourceSets {
+        main {
+            jniLibs.srcDirs = [project.property('tabStage').toString() + '/lib']
+            assets.srcDirs = [project.property('tabStage').toString() + '/assets']
+        }
+    }
+    signingConfigs {
+        tabRelease {
+            // The key stays outside the source tree. Without it the debug key signs the package.
+            def keystore = System.getenv('TAB_KEYSTORE')
+            if (keystore) {
+                storeFile = file(keystore)
+                storePassword = System.getenv('TAB_KEYSTORE_PASSWORD')
+                keyAlias = System.getenv('TAB_KEY_ALIAS')
+                keyPassword = System.getenv('TAB_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+    // The program finds its plug-ins as files, so Android has to unpack the libraries.
+    packaging { jniLibs { useLegacyPackaging = true } }
+    androidResources { noCompress += 'zip' }
+    buildTypes {
+        release {
+            signingConfig = System.getenv('TAB_KEYSTORE') ? signingConfigs.tabRelease : signingConfigs.debug
+            debuggable = project.findProperty('tabDebuggable') == 'true'
+            ndk { debugSymbolLevel = 'NONE' }
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}

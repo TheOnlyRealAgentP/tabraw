@@ -1,0 +1,8 @@
+{
+  "name": "osm-gps-map",
+  "version": "1.2.2",
+  "description": "GTK widget that shows OpenStreetMap maps",
+  "homepage": "https://nzjrs.github.io/osm-gps-map/",
+  "license": "GPL-2.0-or-later",
+  "dependencies": [ "cairo", "glib", { "name": "glib", "host": true }, "gtk3", "libsoup", { "name": "vcpkg-cmake", "host": true } ]
+}

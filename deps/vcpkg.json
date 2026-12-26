@@ -1,0 +1,105 @@
+{
+  "name": "darktable-android-deps",
+  "version-string": "1",
+  "description": "Everything darktable needs on Android",
+  "dependencies": [
+    "glib",
+    {
+      "name": "cairo",
+      "default-features": false,
+      "features": [
+        "fontconfig",
+        "freetype",
+        "gobject"
+      ]
+    },
+    {
+      "name": "pango"
+    },
+    "gdk-pixbuf",
+    "atk",
+    "libepoxy",
+    "libxkbcommon",
+    {
+      "name": "wayland",
+      "default-features": false,
+      "features": [
+        "force-build"
+      ]
+    },
+    {
+      "name": "wayland",
+      "host": true,
+      "default-features": false,
+      "features": [
+        "scanner"
+      ]
+    },
+    {
+      "name": "wayland-protocols"
+    },
+    "lcms",
+    {
+      "name": "exiv2",
+      "features": [
+        "bmff",
+        "png",
+        "xmp"
+      ]
+    },
+    "libxml2",
+    {
+      "name": "curl",
+      "default-features": false,
+      "features": [
+        "openssl"
+      ]
+    },
+    "lensfun",
+    {
+      "name": "openexr"
+    },
+    "libjxl",
+    {
+      "name": "libavif",
+      "features": [
+        "aom",
+        "dav1d"
+      ]
+    },
+    {
+      "name": "libheif",
+      "default-features": false,
+      "features": [
+        "aom"
+      ]
+    },
+    "libwebp",
+    "sqlite3",
+    "pugixml",
+    "json-glib",
+    "openjpeg",
+    "tiff",
+    "libjpeg-turbo",
+    "libpng",
+    "zlib",
+    "libarchive",
+    "icu",
+    "lua",
+    "iso-codes",
+    {
+      "name": "graphicsmagick"
+    },
+    "gtk3",
+    "librsvg",
+    "potrace",
+    "osm-gps-map",
+    {
+      "name": "opencv4",
+      "default-features": false,
+      "features": [
+        "calib3d"
+      ]
+    }
+  ]
+}

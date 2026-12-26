@@ -1,0 +1,8 @@
+{
+  "name": "potrace",
+  "version": "1.16",
+  "description": "Turns bitmaps into smooth outlines",
+  "homepage": "https://potrace.sourceforge.net",
+  "license": "GPL-2.0-or-later",
+  "dependencies": [ { "name": "vcpkg-cmake", "host": true } ]
+}
