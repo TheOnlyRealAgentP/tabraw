@@ -20,7 +20,7 @@ GOOD TO KNOW
 • Not in it: importing from a camera over USB, printing, and HEIF export.
 
 YOUR FILES AND PRIVACY
-The app asks for access to files so it can work with photos and their .xmp files in your own folders and on an SD card. You can say no and pick photos with Android's own picker instead. The internet is used only for the map view. There are no accounts, ads or tracking, and the developer receives nothing.
+The app asks for access to files so it can work with photos and their .xmp files in your own folders and on an SD card. You can say no and pick photos with Android's own picker instead. The internet is used only for the map, for film data you choose to download, and for uploads to a web gallery of your own. There are no accounts, ads or tracking, and the developer receives nothing.
 
 FREE SOFTWARE
 darktable is made by the darktable developers and released under the GNU General Public License, version 3 or later. The complete source code of this app is at https://github.com/TheOnlyRealAgentP/tabraw
