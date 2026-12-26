@@ -78,6 +78,13 @@ pub struct Config {
     pub refresh_mhz: i32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Phase {
+    Start,
+    Move,
+    End,
+}
+
 /// Everything that happens on the screen, in physical pixels and milliseconds.
 #[derive(Clone, Debug)]
 pub enum Input {
@@ -94,6 +101,10 @@ pub enum Input {
     PointerButton { button: u32, pressed: bool, time: u32 },
     /// Steps of a wheel, positive to the right and down.
     PointerScroll { x: f64, y: f64, time: u32 },
+    /// Two fingers on a trackpad moved by this much.
+    PadScroll { phase: Phase, x: f64, y: f64, time: u32 },
+    /// Two fingers on a trackpad are this much further apart than before.
+    PadPinch { phase: Phase, scale: f64, time: u32 },
     PointerLeave,
     /// The pen, touching the screen or above it. Tilt is in degrees.
     Pen { x: f64, y: f64, pressure: f64, tilt: (f64, f64), eraser: bool, down: bool, button: bool, time: u32 },
@@ -173,7 +184,7 @@ pub struct State {
     pen: Option<(TabletToolHandle, bool, bool)>,
     pub(crate) fingers: Fingers,
     /// Last place of a finger, pen or pointer.
-    at: Point<f64, Logical>,
+    pub(crate) at: Point<f64, Logical>,
     pixels: (i32, i32),
     scale: i32,
     visible: bool,
@@ -722,6 +733,8 @@ impl State {
         | Input::PointerMove { time, .. }
         | Input::PointerButton { time, .. }
         | Input::PointerScroll { time, .. }
+        | Input::PadScroll { time, .. }
+        | Input::PadPinch { time, .. }
         | Input::Pen { time, .. }
         | Input::PenOut { time }
         | Input::Key { time, .. } = &input
@@ -790,6 +803,11 @@ impl State {
                 pointer.axis(self, frame);
                 pointer.frame(self);
             }
+            Input::PadScroll { phase, x, y, time } => {
+                let scale = self.scale as f64;
+                self.pad_scroll(phase, (x / scale, y / scale).into(), time);
+            }
+            Input::PadPinch { phase, scale, time } => self.pad_pinch(phase, scale, time),
             Input::PointerLeave => {
                 if self.drag.is_none() {
                     let (location, serial, time) = (self.at, SERIAL_COUNTER.next_serial(), self.now());

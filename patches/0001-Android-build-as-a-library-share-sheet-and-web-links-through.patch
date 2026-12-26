@@ -1,0 +1,315 @@
+Android: build as a library, share sheet and web links through the app, no stale database locks
+
+Android ends apps at any time, so a leftover lock never means a second copy.
+It also writes crash reports itself; darktable's own handler is left out.
+
+
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 1f631fe8f184e0de10afcd3e235acb222290d28e..3ecb3b34a69ba7916d6f7425fccec51742f3dde8 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -1378,7 +1378,13 @@ endif(BUILD_TESTING)
+ #
+ # build darktable executable
+ #
+-add_executable(darktable ${SUBSYSTEM_MACOSX} ${SUBSYSTEM_WIN32} main.c ${RESOURCE_OBJECT})
++if(ANDROID)
++  # an Android app is a library that its Java part loads; it calls main() itself
++  add_library(darktable SHARED main.c)
++  set_target_properties(darktable PROPERTIES OUTPUT_NAME darktable_main)
++else()
++  add_executable(darktable ${SUBSYSTEM_MACOSX} ${SUBSYSTEM_WIN32} main.c ${RESOURCE_OBJECT})
++endif()
+ set_target_properties(darktable PROPERTIES LINKER_LANGUAGE C)
+ if(APPLE)
+   set_target_properties(lib_darktable PROPERTIES LINK_FLAGS "-framework Carbon -framework AppKit -framework Security")
+diff --git a/src/common/android.h b/src/common/android.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c8ae1b3c9ee27e25c93f0e500129e3f5ad37aca5
+--- /dev/null
++++ b/src/common/android.h
+@@ -0,0 +1,46 @@
++/*
++    This file is part of darktable,
++    Copyright (C) 2026 darktable developers.
++
++    darktable is free software: you can redistribute it and/or modify
++    it under the terms of the GNU General Public License as published by
++    the Free Software Foundation, either version 3 of the License, or
++    (at your option) any later version.
++
++    darktable is distributed in the hope that it will be useful,
++    but WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++    GNU General Public License for more details.
++
++    You should have received a copy of the GNU General Public License
++    along with darktable.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++#pragma once
++
++#ifdef __ANDROID__
++#include <dlfcn.h>
++#include <glib.h>
++
++// The app around darktable hands web pages and files to other apps. Its
++// library is already loaded when darktable starts.
++static inline void *dt_android_host(const char *name)
++{
++  void *host = dlopen("libtabraw.so", RTLD_NOW | RTLD_NOLOAD);
++  return host ? dlsym(host, name) : NULL;
++}
++
++static inline gboolean dt_android_open_uri(const char *uri)
++{
++  void (*open_uri)(const char *) = dt_android_host("tabraw_open_uri");
++  if(open_uri) open_uri(uri);
++  return open_uri != NULL;
++}
++
++static inline gboolean dt_android_share(const char *const *paths, const int count)
++{
++  void (*share)(const char *const *, int) = dt_android_host("tabraw_share");
++  if(share) share(paths, count);
++  return share != NULL;
++}
++#endif
+diff --git a/src/common/database.c b/src/common/database.c
+index 30f0812a73886c23bb4ec0a3a9664a8954c7a0cb..5a7d5df6d941a2fad532de3222b99a85f208eae1 100644
+--- a/src/common/database.c
++++ b/src/common/database.c
+@@ -3935,7 +3935,12 @@ static gboolean pid_is_alive(int pid)
+ {
+   gboolean pid_is_alive;
+ 
+-#ifdef _WIN32
++#if defined(__ANDROID__)
++  // An app has one process here and may be ended at any time, so a lock from
++  // before is always a leftover. kill() can't tell: it fails with EPERM when
++  // another app has got the same pid since, and /proc shows only our own.
++  pid_is_alive = FALSE;
++#elif defined(_WIN32)
+   pid_is_alive = FALSE;
+   HANDLE h = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
+   if(h)
+diff --git a/src/common/l10n.c b/src/common/l10n.c
+index cf6d29c66cdfffbdf4119e5b29c461237515fcad..9c1981a4ff4447161a23bf43f8fec065b71ed915 100644
+--- a/src/common/l10n.c
++++ b/src/common/l10n.c
+@@ -123,7 +123,7 @@ static void _dt_get_language_names(GList *languages)
+   char *res_path = dt_osx_get_bundle_res_path();
+ #endif
+ 
+-#if defined(_WIN32) && !defined(MSYS2_INSTALL)
++#if (defined(_WIN32) && !defined(MSYS2_INSTALL)) || defined(__ANDROID__)
+   char datadir[PATH_MAX] = { 0 };
+   dt_loc_get_datadir(datadir, sizeof(datadir));
+   filename = g_build_filename(datadir, "..",  "iso-codes",
+@@ -162,7 +162,13 @@ static void _dt_get_language_names(GList *languages)
+   }
+   else
+ #endif
++#ifdef __ANDROID__
++  char localedir[PATH_MAX] = { 0 };
++  dt_loc_get_localedir(localedir, sizeof(localedir));
++  bindtextdomain("iso_639-2", localedir);
++#else
+   bindtextdomain("iso_639-2", ISO_CODES_LOCALEDIR);
++#endif
+ #endif
+ 
+   bind_textdomain_codeset("iso_639-2", "UTF-8");
+diff --git a/src/common/system_signal_handling.c b/src/common/system_signal_handling.c
+index c7db9eb2d2dabd1c48cf4e4dbb3240952966b955..37cd730292ded0ae434fa3c4c6ff62f48aeae509 100644
+--- a/src/common/system_signal_handling.c
++++ b/src/common/system_signal_handling.c
+@@ -47,9 +47,11 @@
+ 
+ typedef void(dt_signal_handler_t)(int);
+ 
+-#if !defined(__APPLE__) && !defined(_WIN32)
++#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__)
++#ifndef __ANDROID__
+ static dt_signal_handler_t *_dt_sigsegv_old_handler = NULL;
+ #endif
++#endif
+ 
+ // Dear GraphicsMagick, please stop messing with the stuff that you should not be touching at all.
+ // Based on GM's InitializeMagickSignalHandlers() and MagickSignalHandlerMessage()
+@@ -62,9 +64,11 @@ static LPTOP_LEVEL_EXCEPTION_FILTER _dt_exceptionfilter_old_handler = NULL;
+ #endif //! defined (_WIN32)
+ 
+ #define _NUM_SIGNALS_TO_PRESERVE (sizeof(_signals_to_preserve) / sizeof(_signals_to_preserve[0]))
++#ifndef __ANDROID__
+ static dt_signal_handler_t *_orig_sig_handlers[_NUM_SIGNALS_TO_PRESERVE] = { NULL };
++#endif
+ 
+-#if !defined(__APPLE__) && !defined(_WIN32)
++#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__)
+ static void _dt_sigsegv_handler(int param)
+ {
+   pid_t pid;
+@@ -180,6 +184,23 @@ void dt_set_unhandled_exception_handler_win()
+ #endif // defined(_WIN32)
+ 
+ 
++#ifdef __ANDROID__
++// Android writes the crash report itself, and its handlers need the flags that
++// signal() drops. So put back exactly what was there before other libraries.
++void dt_set_signal_handlers()
++{
++  static struct sigaction original[_NUM_SIGNALS_TO_PRESERVE];
++
++  _times_handlers_were_set++;
++  for(int i = 0; i < _NUM_SIGNALS_TO_PRESERVE; i++)
++  {
++    if(1 == _times_handlers_were_set)
++      sigaction(_signals_to_preserve[i], NULL, &original[i]);
++    else
++      sigaction(_signals_to_preserve[i], &original[i], NULL);
++  }
++}
++#else
+ void dt_set_signal_handlers()
+ {
+   _times_handlers_were_set++;
+@@ -209,7 +230,7 @@ void dt_set_signal_handlers()
+     (void)signal(signum, _orig_sig_handlers[i]);
+   }
+ 
+-#if !defined(__APPLE__) && !defined(_WIN32)
++#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__)
+   // now, set our SIGSEGV handler.
+   // FIXME: what about SIGABRT?
+   prev = signal(SIGSEGV, &_dt_sigsegv_handler);
+@@ -227,7 +248,7 @@ void dt_set_signal_handlers()
+              errsv,
+              strerror(errsv));
+   }
+-#elif !defined(__APPLE__)
++#elif defined(_WIN32)
+   /*
+   Set up exception handler for backtrace on Windows
+   Works when there is NO SIGSEGV handler installed
+@@ -249,6 +270,7 @@ void dt_set_signal_handlers()
+ 
+ #endif //!defined(__APPLE__) && !defined(_WIN32)
+ }
++#endif // __ANDROID__
+ 
+ // clang-format off
+ // modelines: These editor modelines have been set for all relevant files by tools/update_modelines.py
+diff --git a/src/control/jobs.c b/src/control/jobs.c
+index 44a5373587a74cf603ee487a5ff7f01c86a949c8..6e6caef106834dc15dee4ef3dab8714d3c739df1 100644
+--- a/src/control/jobs.c
++++ b/src/control/jobs.c
+@@ -519,13 +519,17 @@ static void *_control_work_res(void *ptr)
+     if(_control_run_job_res(s, threadid_res))
+     {
+       // wait for a new job.
++#ifndef __ANDROID__ // has no thread cancellation
+       int old;
+       pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old);
++#endif
+       dt_pthread_mutex_lock(&s->cond_mutex);
+       dt_pthread_cond_wait(&s->cond, &s->cond_mutex);
+       dt_pthread_mutex_unlock(&s->cond_mutex);
++#ifndef __ANDROID__
+       int tmp;
+       pthread_setcancelstate(old, &tmp);
++#endif
+     }
+   }
+   return NULL;
+diff --git a/src/gui/gtk.c b/src/gui/gtk.c
+index 040fa6183caf3e986c91e3f4b7719697db1b736d..06af9c4e74b8f133aa37729c1c0abc035d8102f1 100644
+--- a/src/gui/gtk.c
++++ b/src/gui/gtk.c
+@@ -16,6 +16,7 @@
+     along with darktable.  If not, see <http://www.gnu.org/licenses/>.
+ */
+ 
++#include "common/android.h"
+ #include "common/gdk_event_utils.h"
+ 
+ #include "common/darktable.h"
+@@ -1897,6 +1898,8 @@ void dt_open_url(const char* url)
+ 
+ #ifdef __APPLE__
+   const gboolean uri_success = dt_osx_open_url(url);
++#elif defined(__ANDROID__)
++  const gboolean uri_success = dt_android_open_uri(url);
+ #else
+   GtkWidget *win = dt_ui_main_window(darktable.gui->ui);
+ 
+diff --git a/src/imageio/storage/email.c b/src/imageio/storage/email.c
+index 40a66c668e22d51291495ca5c7c7c7c4b8dc5041..ed5c26d15557ec988b9c86d0056b3e944f5293eb 100644
+--- a/src/imageio/storage/email.c
++++ b/src/imageio/storage/email.c
+@@ -16,6 +16,7 @@
+     along with darktable.  If not, see <http://www.gnu.org/licenses/>.
+ */
+ 
++#include "common/android.h"
+ #include "common/darktable.h"
+ #include "common/file_location.h"
+ #include "common/image.h"
+@@ -54,7 +55,11 @@ typedef struct dt_imageio_email_t
+ 
+ const char *name(const struct dt_imageio_module_storage_t *self)
+ {
++#ifdef __ANDROID__
++  return _("share with another app");
++#else
+   return _("send as email");
++#endif
+ }
+ 
+ void *legacy_params(dt_imageio_module_storage_t *self,
+@@ -390,7 +395,35 @@ void finalize_store(dt_imageio_module_storage_t *self,
+ }
+ 
+ 
+-#else // this is for !_WIN32 and !__APPLE__
++#elif defined(__ANDROID__)
++void finalize_store(dt_imageio_module_storage_t *self,
++                    dt_imageio_module_data_t *params)
++{
++  dt_imageio_email_t *d = (dt_imageio_email_t *)params;
++
++  const int count = g_list_length(d->images);
++  const char **paths = g_new0(const char *, count + 1);
++  int n = 0;
++  for(GList *iter = d->images; iter; iter = g_list_next(iter))
++    paths[n++] = ((_email_attachment_t *)iter->data)->file;
++
++  // copies the files before it returns, so they can go
++  if(!dt_android_share(paths, count))
++    dt_control_log(_("could not launch email client!"));
++
++  for(GList *iter = d->images; iter; iter = g_list_next(iter))
++  {
++    _email_attachment_t *attachment = (_email_attachment_t *)iter->data;
++    g_unlink(attachment->file);
++    g_free(attachment->file);
++  }
++  g_free(paths);
++  g_list_free_full(d->images, g_free);
++  d->images = NULL;
++}
++
++
++#else // this is for !_WIN32, !__APPLE__ and !__ANDROID__
+ void finalize_store(dt_imageio_module_storage_t *self,
+                     dt_imageio_module_data_t *params)
+ {
+@@ -466,7 +499,7 @@ void finalize_store(dt_imageio_module_storage_t *self,
+     dt_control_log(_("could not launch email client!"));
+   }
+ }
+-#endif // !_WIN32 and !__APPLE__
++#endif // !_WIN32, !__APPLE__ and !__ANDROID__
+ 
+ gboolean supported(struct dt_imageio_module_storage_t *storage,
+                    struct dt_imageio_module_format_t *format)

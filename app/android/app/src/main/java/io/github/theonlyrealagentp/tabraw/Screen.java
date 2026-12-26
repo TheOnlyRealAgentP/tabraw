@@ -27,8 +27,8 @@ final class Screen extends SurfaceView implements SurfaceHolder.Callback {
     private final Owner owner;
     private final Set<Integer> held = new HashSet<>();
     private int buttons;
-    private boolean penNear, digits, typing, swiping;
-    private float swipeX, swipeY, pinch;
+    private boolean penNear, digits, typing, swiping, pinching;
+    private float swipeX, swipeY;
 
     Screen(Context context, Owner owner) {
         super(context);
@@ -165,21 +165,23 @@ final class Screen extends SurfaceView implements SurfaceHolder.Callback {
         if (!swipe && !zoom && !swiping) return false;
         if (action == MotionEvent.ACTION_DOWN) {
             swiping = true;
+            pinching = zoom;
             swipeX = e.getX();
             swipeY = e.getY();
-            pinch = 0;
             Native.pointerMove(swipeX, swipeY, time);
-        } else if (action == MotionEvent.ACTION_MOVE && swipe) {
-            float step = 24 * getResources().getDisplayMetrics().density;
-            Native.pointerScroll((swipeX - e.getX()) / step, (swipeY - e.getY()) / step, time);
+            if (zoom) Native.padPinch(Native.DOWN, 1, time);
+            else Native.padScroll(Native.DOWN, 0, 0, time);
+        } else if (action == MotionEvent.ACTION_MOVE && !pinching) {
+            Native.padScroll(Native.MOVE, e.getX() - swipeX, e.getY() - swipeY, time);
             swipeX = e.getX();
             swipeY = e.getY();
-        } else if (action == MotionEvent.ACTION_MOVE && zoom && android.os.Build.VERSION.SDK_INT >= 34) {
-            pinch -= (float) (Math.log(e.getAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR)) / Math.log(1.15));
-            int steps = (int) pinch;
-            if (steps != 0) Native.pointerScroll(0, steps, time);
-            pinch -= steps;
+        } else if (action == MotionEvent.ACTION_MOVE && android.os.Build.VERSION.SDK_INT >= 34) {
+            float scale = e.getAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR);
+            for (int h = 0; h < e.getHistorySize(); h++) scale *= e.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR, h);
+            if (scale > 0) Native.padPinch(Native.MOVE, scale, time);
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (pinching) Native.padPinch(Native.UP, 1, time);
+            else Native.padScroll(Native.UP, 0, 0, time);
             swiping = false;
         }
         return true;

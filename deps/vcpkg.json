@@ -71,7 +71,8 @@
       "name": "libheif",
       "default-features": false,
       "features": [
-        "aom"
+        "aom",
+        "libde265"
       ]
     },
     "libwebp",

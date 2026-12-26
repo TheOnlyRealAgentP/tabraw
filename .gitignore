@@ -6,3 +6,5 @@
 *.apk
 *.aab
 *.jks
+/local.env
+/work/

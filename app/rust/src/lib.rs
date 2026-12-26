@@ -11,4 +11,4 @@ mod text_input;
 mod android;
 
 pub use draw::{Canvas, Rect};
-pub use server::{Config, Cursor, Host, Input, Sender, start};
+pub use server::{Config, Cursor, Host, Input, Phase, Sender, start};

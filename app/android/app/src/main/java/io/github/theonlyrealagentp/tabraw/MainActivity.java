@@ -43,6 +43,8 @@ public class MainActivity extends Activity implements Native.Listener {
     private Screen screen;
     private KeyBar keys;
     private ClipboardManager clipboard;
+    /** What darktable's main() returns when it wants to be started again. */
+    private static final int RESTART = 75;
     private long clipSeen;
     private String clipOwn = "";
 
@@ -172,11 +174,20 @@ public class MainActivity extends Activity implements Native.Listener {
             if (result == 0) {
                 runOnUiThread(this::finishAndRemoveTask);
                 android.os.SystemClock.sleep(400);
-                Runtime.getRuntime().halt(0);
+                leave();
+            } else if (result == RESTART) {
+                startActivity(new Intent(this, RestartActivity.class).putExtra("pid", android.os.Process.myPid())
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+                return;
             }
             MainActivity now = (MainActivity) Native.listener;
             if (now != null) now.runOnUiThread(() -> now.failed("code " + result));
         }, "darktable", 64L << 20).start();
+    }
+
+    /** Without the cleaning up that Android's own threads would trip over. */
+    private static void leave() {
+        android.os.Process.killProcess(android.os.Process.myPid());
     }
 
     private void failed(String why) {
@@ -184,7 +195,7 @@ public class MainActivity extends Activity implements Native.Listener {
         new AlertDialog.Builder(this).setTitle(R.string.failed_title).setMessage(getString(R.string.failed, why)).setCancelable(false)
             .setPositiveButton(R.string.setup_close, (d, w) -> {
                 finishAndRemoveTask();
-                Runtime.getRuntime().halt(1);
+                leave();
             }).show();
     }
 
@@ -230,7 +241,8 @@ public class MainActivity extends Activity implements Native.Listener {
             + "\ngtk-xft-antialias=1\ngtk-xft-hinting=0\ngtk-enable-animations=1\ngtk-application-prefer-dark-theme=1\n");
         File settings = new File(folder(new File(config, "darktable")), "darktablerc");
         // The graphics chip is off until it is known to give the same pictures; Preferences > Processing turns it on.
-        if (!settings.isFile()) write(settings, "opencl=FALSE\n");
+        // A finger hovers over nothing, so stars and labels go to the selected photos; two fingers on a trackpad move a panel, not a slider.
+        if (!settings.isFile()) write(settings, "opencl=FALSE\nmin_center_width=420\nplugins/lighttable/act_on=FALSE\ndarkroom/ui/sidebar_scroll_default=TRUE\n");
 
         Locale locale = getResources().getConfiguration().getLocales().get(0);
         String[][] env = {
@@ -450,10 +462,11 @@ public class MainActivity extends Activity implements Native.Listener {
         ClipDescription what = clipboard.getPrimaryClipDescription();
         if (what == null || what.getTimestamp() == clipSeen || !what.hasMimeType("text/*")) return;
         clipSeen = what.getTimestamp();
-        if ("TabRaw".contentEquals(what.getLabel() == null ? "" : what.getLabel())) return;
         ClipData clip = clipboard.getPrimaryClip();
         CharSequence text = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).coerceToText(this);
-        if (text != null && text.length() < 1 << 20 && !clipOwn.contentEquals(text)) Native.text(Native.CLIPBOARD, text.toString());
+        if (text == null || text.length() >= 1 << 20 || clipOwn.contentEquals(text)) return;
+        clipOwn = "";
+        Native.text(Native.CLIPBOARD, text.toString());
     }
 
     @Override
@@ -468,6 +481,15 @@ public class MainActivity extends Activity implements Native.Listener {
     }
 
     /** Hands exported pictures to Android's share sheet: Quick Share, mail, messages. */
+    @Override
+    public void busy(boolean busy) {
+        runOnUiThread(() -> {
+            int keepOn = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            if (busy) getWindow().addFlags(keepOn);
+            else getWindow().clearFlags(keepOn);
+        });
+    }
+
     @Override
     public void saved(String path) {
         android.media.MediaScannerConnection.scanFile(getApplicationContext(), new String[] {path}, null, null);

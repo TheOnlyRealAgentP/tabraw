@@ -2,11 +2,11 @@
 # package.sh [apk|bundle] : gather the libraries and data, and build the Android package.
 # DEBUGGABLE=true for a test build. TAB_KEYSTORE, TAB_KEY_ALIAS and TAB_KEYSTORE_PASSWORD sign it; without them the debug key does.
 set -eu
-what=${1:-apk}; repo=$(cd "$(dirname "$0")/.." && pwd); top=$(dirname "$repo"); work=${DT_WORK:-$top/work}
+. "$(dirname "$0")/common.sh"
+what=${1:-apk}
 deps=$work/deps/arm64-android-dt; b=$work/build/usr; stage=$work/stage; sysroot=${SYSROOT:-/usr}
-ndk=${ANDROID_NDK_HOME:-$HOME/Android/Sdk/ndk/28.2.13676358}; bin=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
-export JAVA_HOME=${JAVA_HOME:-$(ls -d ~/.local/share/jdk/jdk-21* | head -1)} ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
-export PATH="$HOME/tablet-ports/env/bin:$HOME/tablet-ports/env-gtk/bin:/usr/bin:/bin"
+ndk=$ANDROID_NDK_HOME; bin=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
+export JAVA_HOME=${JAVA_HOME:?Java 21}
 rm -rf "$stage"; mkdir -p "$stage/lib/arm64-v8a" "$stage/assets" "$stage/run/share"; l=$stage/lib/arm64-v8a; r=$stage/run
 
 # The icon loader for SVG pictures, which the librsvg port leaves out.

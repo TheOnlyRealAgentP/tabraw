@@ -1,0 +1,396 @@
+Android: fingers, saving in the background, and one owner of the main loop
+
+
+diff --git a/data/luarc b/data/luarc
+index 0a4ae951c0c4fa2d1d2b4ba3e0c16b69db670d09..822d4a2465081f50d36c9658478640452efa6c48 100644
+--- a/data/luarc
++++ b/data/luarc
+@@ -72,7 +72,9 @@ dt.preferences.write("luarc", "darktable_first_run_complete", "bool", true)
+ 
+ -- check for gui so that we don't hang darktable-cli
+ 
+-if dt.configuration.has_gui then
++-- The script manager runs shell commands. An ARM app on an Android device with an Intel processor can't start them: they never return.
++
++if dt.configuration.has_gui and not os.getenv("TABRAW_NO_SHELL") then
+   require "tools/script_manager"
+ end
+ 
+diff --git a/src/common/android.h b/src/common/android.h
+index c8ae1b3c9ee27e25c93f0e500129e3f5ad37aca5..19bf330512686dc46e57c045650f55a10a7db5e9 100644
+--- a/src/common/android.h
++++ b/src/common/android.h
+@@ -43,4 +43,30 @@ static inline gboolean dt_android_share(const char *const *paths, const int coun
+   if(share) share(paths, count);
+   return share != NULL;
+ }
++
++// Fingers arrive as a mouse and, for swipes and pinches, as a touch pad. The
++// app decides which one from what darktable says is under the finger.
++typedef enum dt_android_under_t
++{
++  DT_ANDROID_UNDER_VERTICAL = 1 << 0,   // swiping up and down scrolls it
++  DT_ANDROID_UNDER_HORIZONTAL = 1 << 1, // swiping sideways scrolls it
++  DT_ANDROID_UNDER_PINCH = 1 << 2,      // two fingers pinch it
++} dt_android_under_t;
++
++// The steps are the pixels that one unit of smooth scrolling moves it.
++static inline void dt_android_under(const int kinds, const double step_x, const double step_y)
++{
++  static void (*under)(int, double, double) = NULL;
++  if(!under) under = dt_android_host("tabraw_under");
++  if(under) under(kinds, step_x, step_y);
++}
++
++static inline gboolean dt_android_by_finger(void)
++{
++  static int (*by_finger)(void) = NULL;
++  if(!by_finger) by_finger = dt_android_host("tabraw_by_finger");
++  return by_finger && by_finger();
++}
++#else
++#define dt_android_by_finger() FALSE
+ #endif
+diff --git a/src/common/darktable.c b/src/common/darktable.c
+index aa176b4fedcce9ade0ddc027bd20396ae9d99037..6f54481185df30d97be9e2ede21599a0c4d6067a 100644
+--- a/src/common/darktable.c
++++ b/src/common/darktable.c
+@@ -3375,6 +3375,38 @@ void dt_print_mem_usage(char *info)
+ #endif
+ }
+ 
++#ifdef __ANDROID__
++#include <gmodule.h>
++
++static gboolean _android_background(gpointer user_data)
++{
++  if(!darktable.conf || !darktable.control || !dt_control_running())
++    return G_SOURCE_REMOVE;
++
++  const dt_develop_t *dev = darktable.develop;
++  if(dev
++     && darktable.view_manager
++     && dt_view_get_current() == DT_VIEW_DARKROOM
++     && dev->full.pipe
++     && !dev->full.pipe->loading
++     && dt_is_valid_imgid(dev->image_storage.id)
++     && dev->requested_id == dev->image_storage.id)
++  {
++    dt_dev_write_history(darktable.develop);
++    dt_image_synch_xmp(dev->image_storage.id);
++  }
++  dt_conf_save(darktable.conf);
++  return G_SOURCE_REMOVE;
++}
++
++/** The user went to another app. Android may end this one from now on
++ *  without a word, so everything is written to disk. */
++G_MODULE_EXPORT void dt_android_background(void)
++{
++  g_idle_add(_android_background, NULL);
++}
++#endif
++
+ // clang-format off
+ // modelines: These editor modelines have been set for all relevant files by tools/update_modelines.py
+ // vim: shiftwidth=2 expandtab tabstop=2 cindent
+diff --git a/src/control/conf.c b/src/control/conf.c
+index 939a406464287c18ffaafc59f926dd3dcb7f97f1..fa57252b511d4cbdd4148f42c59eb5d297a02254 100644
+--- a/src/control/conf.c
++++ b/src/control/conf.c
+@@ -909,8 +909,16 @@ static void _conf_print(const gchar *key, const gchar *val, FILE *f)
+ 
+ static void _conf_save(dt_conf_t *cf)
+ {
+-  FILE *fc = g_fopen(cf->filename_common, "wb");
+-  FILE *fs = g_fopen(cf->filename, "wb");
++#ifdef __ANDROID__
++  // Android can end the app at any moment: never leave a half written file.
++  gchar *name_common = g_strconcat(cf->filename_common, ".new", NULL);
++  gchar *name = g_strconcat(cf->filename, ".new", NULL);
++#else
++  const gchar *name_common = cf->filename_common;
++  const gchar *name = cf->filename;
++#endif
++  FILE *fc = g_fopen(name_common, "wb");
++  FILE *fs = g_fopen(name, "wb");
+ 
+   if(fs && fc)
+   {
+@@ -927,9 +935,31 @@ static void _conf_save(dt_conf_t *cf)
+     }
+ 
+     g_list_free(sorted);
++#ifdef __ANDROID__
++    // fclose() is what reports a full storage
++    const gboolean fs_ok = fclose(fs) == 0;
++    const gboolean fc_ok = fclose(fc) == 0;
++    if(fs_ok && fc_ok)
++    {
++      g_rename(name, cf->filename);
++      g_rename(name_common, cf->filename_common);
++    }
++#else
+     fclose(fs);
+     fclose(fc);
++#endif
+   }
++#ifdef __ANDROID__
++  g_free(name_common);
++  g_free(name);
++#endif
++}
++
++void dt_conf_save(dt_conf_t *cf)
++{
++  dt_pthread_mutex_lock(&cf->mutex);
++  _conf_save(cf);
++  dt_pthread_mutex_unlock(&cf->mutex);
+ }
+ void dt_conf_cleanup(dt_conf_t *cf)
+ {
+diff --git a/src/control/conf.h b/src/control/conf.h
+index 03118ed89d4b6d4dba26f76a4b9f9d94e4a3b879..c1e889269b70a1e5d60b58671d12edec532d8d48 100644
+--- a/src/control/conf.h
++++ b/src/control/conf.h
+@@ -110,6 +110,8 @@ void dt_conf_init(dt_conf_t *cf,
+                   const gboolean is_common,
+                   GSList *override_entries);
+ void dt_conf_cleanup(dt_conf_t *cf);
++/** write the settings to disk now */
++void dt_conf_save(dt_conf_t *cf);
+ gboolean dt_conf_key_exists(const char *key);
+ void dt_conf_remove_key(const char *key);
+ gboolean dt_conf_key_not_empty(const char *key);
+diff --git a/src/dtgtk/thumbtable.c b/src/dtgtk/thumbtable.c
+index 7d3b29a5d9619eb53deb689a96a618e4a3b4bb35..0344f52a88f83c30c8412f95d846d266a7f99c8c 100644
+--- a/src/dtgtk/thumbtable.c
++++ b/src/dtgtk/thumbtable.c
+@@ -15,6 +15,7 @@
+     You should have received a copy of the GNU General Public License
+     along with darktable.  If not, see <http://www.gnu.org/licenses/>.
+ */
++#include "common/android.h"
+ #include "common/gdk_event_utils.h"
+ /** a class to manage a table of thumbnail for lighttable and filmstrip.  */
+ 
+@@ -1067,6 +1068,23 @@ void dt_thumbtable_zoom_changed(dt_thumbtable_t *table,
+   }
+ }
+ 
++static gboolean _scrolls_by_pixels(void)
++{
++  return dt_android_by_finger() || dt_conf_get_bool("thumbtable_fractional_scrolling");
++}
++
++// whole pixels to move by; the rest counts for the next time, or slow
++// scrolling would go nowhere
++static int _scroll_pixels(const float delta)
++{
++  static float rest = 0.0f;
++  if(rest * delta < 0.0f) rest = 0.0f;
++  rest += delta * DT_UI_SCROLL_SMOOTH_DELTA_SCALE;
++  const int pixels = truncf(rest);
++  rest -= pixels;
++  return pixels;
++}
++
+ static gboolean _event_scroll_compressed(gpointer user_data)
+ {
+   if(!user_data)
+@@ -1092,11 +1110,9 @@ static gboolean _event_scroll_compressed(gpointer user_data)
+ 
+     // for fractional scrolling, scroll by a number of pixels proportionate to
+     // the delta (which is a float value for most touch pads and some mice)
+-    if(dt_conf_get_bool("thumbtable_fractional_scrolling"))
++    if(_scrolls_by_pixels())
+     {
+-      // scale scroll increment for an appropriate scroll speed
+-      delta *= 50;
+-      _move(table, 0, -delta, TRUE);
++      _move(table, 0, -_scroll_pixels(delta), TRUE);
+     }
+     // for clicky scrolling, scroll one row of thumbnails per scroll delta
+     // (which is collected into an integer value in this case)
+@@ -1203,7 +1219,7 @@ static void _event_scroll(GtkEventControllerScroll *controller,
+   {
+     gdouble deltaf = 0.f;
+     gboolean did_scroll;
+-    if(dt_conf_get_bool("thumbtable_fractional_scrolling")
++    if(_scrolls_by_pixels()
+        && dt_gdk_event_get_scroll_direction(e) == GDK_SCROLL_SMOOTH)
+     {
+       // pixel-precise scrolling for precision touch pads: use the raw
+@@ -1267,6 +1283,18 @@ static void _event_scroll(GtkEventControllerScroll *controller,
+     return;
+   }
+ 
++  // a finger moves the filmstrip along with it
++  if(table->mode == DT_THUMBTABLE_MODE_FILMSTRIP && dt_android_by_finger())
++  {
++    gdouble ddx = 0.0, ddy = 0.0;
++    if(dt_gui_get_scroll_deltas((const GdkEvent *)e, &ddx, &ddy))
++      _move(table, -_scroll_pixels(ddx), 0, TRUE);
++#if !GTK_CHECK_VERSION(4, 0, 0)
++    gdk_event_free(event);
++#endif
++    return;
++  }
++
+   // filmstrip and zoom mode always use clicky scroll:
+   int delta_x, delta_y;
+ 
+diff --git a/src/gui/accelerators.c b/src/gui/accelerators.c
+index a85aac3129631efb71d2821392d5f76529f03e8c..f6e5506a39534f109dbccf07627d353d5931d91a 100644
+--- a/src/gui/accelerators.c
++++ b/src/gui/accelerators.c
+@@ -20,6 +20,7 @@
+ 
+ #include "gui/accelerators.h"
+ #include "common/action.h"
++#include "common/android.h"
+ #include "common/darktable.h"
+ #include "common/file_location.h"
+ #include "common/utility.h"
+@@ -1224,6 +1225,9 @@ gboolean dt_shortcut_tooltip_callback(GtkWidget *widget,
+                                       GtkTooltip *tooltip,
+                                       GtkWidget *vbox)
+ {
++  // a finger doesn't hover: help would cover what was just tapped
++  if(dt_android_by_finger()) return FALSE;
++
+   GtkWindow *top = GTK_WINDOW(gtk_widget_get_toplevel(widget));
+   if(!gtk_window_is_active(top)
+      && gtk_window_get_window_type(top) != GTK_WINDOW_POPUP)
+diff --git a/src/gui/gtk.c b/src/gui/gtk.c
+index 06af9c4e74b8f133aa37729c1c0abc035d8102f1..1be1cb3729e4e9f02260bbb5c1eb8cc9e3757787 100644
+--- a/src/gui/gtk.c
++++ b/src/gui/gtk.c
+@@ -575,6 +575,9 @@ static void _borders_button_pressed(GtkGestureSingle *gesture,
+ // FIXME: just call with GdkModifierType as state
+ static gboolean _dt_gui_ignore_scroll(const GdkModifierType mods_pressed)
+ {
++  // a swipe moves the panel, never the slider that it happened to start on
++  if(dt_android_by_finger()) return TRUE;
++
+   const gboolean ignore_without_mods =
+     dt_conf_get_bool("darkroom/ui/sidebar_scroll_default");
+ 
+@@ -2052,8 +2055,83 @@ int dt_gui_theme_init(dt_gui_gtk_t *gui)
+   return 1;
+ }
+ 
++#ifdef __ANDROID__
++static gboolean _can_scroll(GtkAdjustment *adj)
++{
++  return gtk_adjustment_get_upper(adj) - gtk_adjustment_get_lower(adj)
++         > gtk_adjustment_get_page_size(adj) + 1.0;
++}
++
++// what GTK moves a scrolled window by for one unit of smooth scrolling
++static double _scroll_step(GtkAdjustment *adj)
++{
++  const double page = gtk_adjustment_get_page_size(adj);
++  return MIN(pow(page, 2.0 / 3.0), page / 2.0);
++}
++
++// tell the app what a finger here can do besides pressing
++static void _tell_what_is_under(GtkWidget *widget)
++{
++  int kinds = 0;
++  double step_x = 1.0, step_y = 1.0;
++  // graphs, scrollbars and such are dragged in every direction
++  gboolean dragged = GTK_IS_SCROLLBAR(widget) || GTK_IS_PANED(widget)
++                     || (GTK_IS_DRAWING_AREA(widget) && !DT_IS_BAUHAUS_WIDGET(widget));
++
++  for(GtkWidget *w = widget; w; w = gtk_widget_get_parent(w))
++  {
++    const char *name = gtk_widget_get_name(w);
++    if(g_object_get_data(G_OBJECT(w), "dt-gui-pinch"))
++      kinds |= DT_ANDROID_UNDER_PINCH;
++
++    if(!g_strcmp0(name, "thumbtable-filemanager"))
++    {
++      kinds |= DT_ANDROID_UNDER_VERTICAL;
++      step_y = DT_UI_SCROLL_SMOOTH_DELTA_SCALE;
++      dragged = TRUE;
++    }
++    else if(!g_strcmp0(name, "thumbtable-filmstrip"))
++    {
++      kinds |= DT_ANDROID_UNDER_HORIZONTAL;
++      step_x = DT_UI_SCROLL_SMOOTH_DELTA_SCALE;
++      dragged = TRUE;
++    }
++    else if(GTK_IS_SCROLLED_WINDOW(w) && !dragged)
++    {
++      GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(w));
++      GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(w));
++      if(!(kinds & DT_ANDROID_UNDER_VERTICAL) && _can_scroll(v))
++      {
++        kinds |= DT_ANDROID_UNDER_VERTICAL;
++        step_y = _scroll_step(v);
++      }
++      if(!(kinds & DT_ANDROID_UNDER_HORIZONTAL) && _can_scroll(h))
++      {
++        kinds |= DT_ANDROID_UNDER_HORIZONTAL;
++        step_x = _scroll_step(h);
++      }
++    }
++  }
++  dt_android_under(kinds, step_x, step_y);
++}
++
++static void _event_handler(GdkEvent *event, gpointer user_data)
++{
++  if(event->type == GDK_MOTION_NOTIFY || event->type == GDK_ENTER_NOTIFY)
++  {
++    GtkWidget *widget = gtk_get_event_widget(event);
++    if(widget) _tell_what_is_under(widget);
++  }
++  gtk_main_do_event(event);
++}
++#endif
++
+ int dt_gui_gtk_init(dt_gui_gtk_t *gui)
+ {
++#ifdef __ANDROID__
++  gdk_event_handler_set(_event_handler, NULL, NULL);
++#endif
++
+   // force gtk3 to use normal scroll bars instead of the popup
+   // thing. they get in the way of controls the alternative would be
+   // to gtk_scrolled_window_set_overlay_scrolling(..., FALSE); every
+@@ -3275,6 +3353,8 @@ static GtkWidget *_ui_init_panel_container_top(GtkWidget *container)
+ static gboolean _ui_init_panel_container_center_scroll_event(GtkWidget *widget,
+                                                              const GdkEventScroll *event)
+ {
++  if(dt_android_by_finger()) return FALSE;
++
+   // just make sure nothing happens unless ctrl-alt are pressed:
+   return (((dt_gdk_event_get_state(event) & gtk_accelerator_get_default_mod_mask())
+            != darktable.gui->sidebar_scroll_mask)
+@@ -7764,6 +7844,7 @@ GtkGesture *(dt_gui_connect_pinch)(GtkWidget *widget,
+ {
+   GtkGesture *gesture = gtk_gesture_zoom_new(widget);
+   dt_gui_add_controller(widget, gesture);
++  g_object_set_data(G_OBJECT(widget), "dt-gui-pinch", gesture);
+   // GTK4 GtkGesture *gesture = gtk_gesture_zoom_new();
+   //      gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(gesture));
+ 
+diff --git a/src/main.c b/src/main.c
+index 0666af9b2d1ba25e4fdf689628a506fbee5af12a..ac5f6107d852686347d7dd981b4c96fb5d7b7096 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -202,6 +202,12 @@ int main(int argc, char *argv[])
+   g_setenv("GTK_CSD", "0", TRUE);
+ #endif
+ 
++  // Other threads hand their GUI work over with g_main_context_invoke(), which
++  // runs it right there, in the wrong thread, for as long as nobody owns the
++  // main context. During dt_init() that crashed GTK now and then: own it from
++  // the start.
++  g_main_context_acquire(NULL);
++
+   if(dt_init(argc, argv, TRUE, TRUE, NULL))
+   {
+     if(dt_gimpmode())

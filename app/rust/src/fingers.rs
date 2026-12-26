@@ -1,7 +1,7 @@
 //! Fingers for a program made for a mouse. One finger is the pointer with its button held, a swipe over something that
 //! scrolls moves it, two fingers pinch, and holding still is the right button. The program tells what is under the finger.
 
-use crate::server::{BTN_LEFT, BTN_RIGHT, State};
+use crate::server::{BTN_LEFT, BTN_RIGHT, Phase, State};
 use smithay::backend::input::{Axis, AxisSource};
 use smithay::input::pointer::{AxisFrame, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent};
 use smithay::reexports::calloop::RegistrationToken;
@@ -17,6 +17,8 @@ const GRIP: Duration = Duration::from_millis(220);
 const SLOP: f64 = 7.0;
 /// GDK divides the scroll distance by this.
 const GDK_STEP: f64 = 10.0;
+/// What darktable moves its photos by for one step.
+const VIEW_STEP: f64 = 50.0;
 
 /// What the program has under the pointer.
 #[derive(Clone, Copy, Debug)]
@@ -67,10 +69,19 @@ pub struct Fingers {
     doing: Doing,
     timer: Option<RegistrationToken>,
     glide: Option<RegistrationToken>,
+    pad: Pad,
+}
+
+/// Two fingers on a trackpad.
+#[derive(Default)]
+struct Pad {
+    speed: (f64, f64),
+    time: u32,
+    scale: f64,
 }
 impl Default for Fingers {
     fn default() -> Self {
-        Self { down: Vec::new(), on: UNKNOWN, doing: Doing::Nothing, timer: None, glide: None }
+        Self { down: Vec::new(), on: UNKNOWN, doing: Doing::Nothing, timer: None, glide: None, pad: Pad::default() }
     }
 }
 
@@ -127,7 +138,7 @@ impl State {
                     return;
                 }
                 let under = *UNDER.lock().unwrap();
-                if !under.known && held < GRIP && by.x.hypot(by.y) < SLOP * 6.0 {
+                if !under.known && held < GRIP {
                     return; // the program is still busy
                 }
                 self.end_hold();
@@ -153,7 +164,7 @@ impl State {
                 let (new, now) = self.spread();
                 self.fingers.doing = Doing::Pinching { center: new, span };
                 let pointer = self.pointer();
-                pointer.gesture_pinch_update(self, &GesturePinchUpdateEvent { time, delta: new - center, scale: now / span, rotation: 0.0 });
+                pointer.gesture_pinch_update(self, &GesturePinchUpdateEvent { time, delta: center - new, scale: now / span, rotation: 0.0 });
             }
             Doing::Panning { last } => {
                 let (new, _) = self.spread();
@@ -166,9 +177,11 @@ impl State {
 
     pub(crate) fn finger_up(&mut self, id: i32, time: u32) {
         let Some(i) = self.fingers.down.iter().position(|f| f.0 == id) else { return };
-        self.fingers.down.remove(i);
+        let (_, at) = self.fingers.down.remove(i);
         self.end_hold();
         match self.fingers.doing {
+            // A flick that was over before the program told what is there: better nothing than a wrong tap.
+            Doing::Waiting { from, .. } if (at - from).x.hypot((at - from).y) >= SLOP => {}
             Doing::Waiting { from, .. } => {
                 self.press_at(from, time);
                 self.let_go(BTN_LEFT, time);
@@ -230,6 +243,58 @@ impl State {
     fn spread(&self) -> (Spot, f64) {
         let (a, b) = (self.fingers.down[0].1, self.fingers.down.get(1).unwrap_or(&self.fingers.down[0]).1);
         (((a.x + b.x) / 2.0, (a.y + b.y) / 2.0).into(), (a.x - b.x).hypot(a.y - b.y).max(20.0))
+    }
+
+    pub(crate) fn pad_scroll(&mut self, phase: Phase, by: Spot, time: u32) {
+        match phase {
+            Phase::Start => {
+                self.stop_gliding();
+                *UNDER.lock().unwrap() = UNKNOWN;
+                self.fingers.on = UNKNOWN;
+                self.fingers.pad = Pad { time, ..Pad::default() };
+                self.pointer_move(self.at, time); // the program answers with what is there
+            }
+            Phase::Move => {
+                if !self.fingers.on.known {
+                    self.fingers.on = *UNDER.lock().unwrap();
+                }
+                let (on, pad) = (self.fingers.on, &mut self.fingers.pad);
+                let ms = f64::from(time.wrapping_sub(pad.time)).clamp(1.0, 100.0);
+                pad.speed = (pad.speed.0 * 0.4 + by.x / ms * 0.6, pad.speed.1 * 0.4 + by.y / ms * 0.6);
+                pad.time = time;
+                let mut frame = AxisFrame::new(time).source(AxisSource::Finger);
+                for (axis, by, scrolls, step) in [(Axis::Horizontal, by.x, on.horizontal, on.step.0), (Axis::Vertical, by.y, on.vertical, on.step.1)] {
+                    if by != 0.0 {
+                        frame = frame.value(axis, -by * GDK_STEP / if scrolls { step } else { VIEW_STEP });
+                    }
+                }
+                let pointer = self.pointer();
+                pointer.axis(self, frame);
+                pointer.frame(self);
+            }
+            Phase::End => {
+                let (on, pad) = (self.fingers.on, &self.fingers.pad);
+                let rolls = (on.horizontal || on.vertical) && time.wrapping_sub(pad.time) <= 60;
+                self.glide(if rolls { pad.speed } else { (0.0, 0.0) });
+            }
+        }
+    }
+
+    pub(crate) fn pad_pinch(&mut self, phase: Phase, scale: f64, time: u32) {
+        let pointer = self.pointer();
+        match phase {
+            Phase::Start => {
+                self.stop_gliding();
+                self.fingers.pad.scale = 1.0;
+                pointer.gesture_pinch_begin(self, &GesturePinchBeginEvent { serial: SERIAL_COUNTER.next_serial(), time, fingers: 2 });
+            }
+            Phase::Move => {
+                self.fingers.pad.scale *= scale;
+                let scale = self.fingers.pad.scale;
+                pointer.gesture_pinch_update(self, &GesturePinchUpdateEvent { time, delta: (0.0, 0.0).into(), scale, rotation: 0.0 });
+            }
+            Phase::End => self.end_pinch(false, time),
+        }
     }
 
     /// Moves what is under the pointer along with a finger.

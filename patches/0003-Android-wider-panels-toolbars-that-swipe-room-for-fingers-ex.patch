@@ -1,0 +1,312 @@
+Android: wider panels, toolbars that swipe, room for fingers, exports in the gallery
+
+
+diff --git a/data/themes/android.css b/data/themes/android.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..a24deba1c22479be1ddd7e7cc3c04b969493655b
+--- /dev/null
++++ b/data/themes/android.css
+@@ -0,0 +1,34 @@
++/* Room for fingers: rows of menus and lists, and space between controls. */
++
++menuitem
++{
++  min-height: 2.3em;
++}
++
++popover.menu modelbutton
++{
++  min-height: 2.1em;
++}
++
++.dt_bauhaus
++{
++  margin: 0.42em 0;
++}
++
++treeview.view
++{
++  -GtkTreeView-vertical-separator: 10;
++}
++
++checkbutton,
++radiobutton
++{
++  min-height: 1.9em;
++}
++
++/* the edges that resize the panels, and the scroll bars */
++scrollbar slider
++{
++  min-width: 0.6em;
++  min-height: 0.6em;
++}
+diff --git a/src/bauhaus/bauhaus.c b/src/bauhaus/bauhaus.c
+index c19d5a0169c27bfdbfc89f073ee7e620994e89cd..7730774cd872bd1727332d63e4f8b5466f16f925 100644
+--- a/src/bauhaus/bauhaus.c
++++ b/src/bauhaus/bauhaus.c
+@@ -168,6 +168,20 @@ static const dt_action_def_t _action_def_slider, _action_def_combo,
+ // and vertical space between labels and slider baseline
+ static double INNER_PADDING = 4.0;
+ 
++// how tall one entry of an open combobox is
++static int _entry_height(const dt_bauhaus_combobox_data_t *d)
++{
++  const float line = darktable.bauhaus->line_height;
++#ifdef __ANDROID__
++  // room for a finger, unless that would make the list taller than the screen
++  GdkRectangle screen = { 0 };
++  gdk_monitor_get_geometry(gdk_display_get_monitor(gdk_display_get_default(), 0), &screen);
++  return CLAMP(screen.height * 0.92f / MAX(d->entries->len, 1), line, line * 1.8f);
++#else
++  return line;
++#endif
++}
++
+ // fwd declare
+ static void _popup_reject(void);
+ static void _popup_hide(void);
+@@ -703,7 +717,7 @@ static void _window_motion_handle(GtkWidget *widget,
+   else if(w->type == DT_BAUHAUS_COMBOBOX)
+   {
+     dt_bauhaus_combobox_data_t *d = &w->combobox;
+-    const int active = (bh->mouse_y - w->top_gap) / bh->line_height;
++    const int active = (bh->mouse_y - w->top_gap) / _entry_height(d);
+     if(active >= 0 && active < d->entries->len)
+     {
+       if(_combobox_entry(d, active)->sensitive && state & GDK_BUTTON1_MASK)
+@@ -2118,8 +2132,8 @@ static void _combobox_set(dt_bauhaus_widget_t *w,
+   {
+     bh->change_active = TRUE;
+     float old_mouse_y = bh->mouse_y;
+-    bh->mouse_y = d->active * bh->line_height + w->top_gap
+-                  + fmodf(old_mouse_y - w->top_gap, bh->line_height);
++    bh->mouse_y = d->active * _entry_height(d) + w->top_gap
++                  + fmodf(old_mouse_y - w->top_gap, _entry_height(d));
+ 
+     _window_position(bh->mouse_y - old_mouse_y);
+     gtk_widget_queue_draw(bh->popup.window);
+@@ -2792,8 +2806,9 @@ static gboolean _popup_draw(GtkWidget *widget,
+       float first_label_width = 0.0;
+       gboolean first_label = w->label != NULL;
+       gboolean show_box_label = TRUE;
+-      const int ht = bh->line_height;
++      const int ht = _entry_height(d);
+       const int hovered = (bh->mouse_y - w->top_gap) / ht;
++      const float text_y = w->top_gap + (ht - bh->line_height) / 2.0f;
+       gchar *keys = g_utf8_casefold(bh->keys, bh->keys_cnt);
+       const PangoEllipsizeMode ellipsis = d->entries_ellipsis;
+ 
+@@ -2851,19 +2866,19 @@ static gboolean _popup_draw(GtkWidget *widget,
+         if(entry->alignment == DT_BAUHAUS_COMBOBOX_ALIGN_LEFT)
+         {
+           label_width = _show_pango_text(w, context, cr,
+-                                         label, 0, ht * j + w->top_gap, max_width,
++                                         label, 0, ht * j + text_y, max_width,
+                                          FALSE, FALSE, ellipsis, TRUE, FALSE, NULL, NULL);
+         }
+         else if(entry->alignment == DT_BAUHAUS_COMBOBOX_ALIGN_MIDDLE)
+         {
+           // first pass, we just get the text width
+           label_width = _show_pango_text(w, context, cr,
+-                                         label, 0, ht * j + w->top_gap, max_width,
++                                         label, 0, ht * j + text_y, max_width,
+                                          FALSE, TRUE, ellipsis, TRUE, FALSE, NULL, NULL);
+           // second pass, we draw it in the middle
+           const int posx = MAX(0, (max_width - label_width) / 2);
+           label_width = _show_pango_text(w, context, cr,
+-                                         label, posx, ht * j + w->top_gap, max_width,
++                                         label, posx, ht * j + text_y, max_width,
+                                          FALSE, FALSE, ellipsis, TRUE, FALSE, NULL, NULL);
+         }
+         else
+@@ -2871,7 +2886,7 @@ static gboolean _popup_draw(GtkWidget *widget,
+           if(first_label)
+             max_width *= 0.8; // give the label at least some room
+           label_width = _show_pango_text(w, context, cr,
+-                                         label, w3, ht * j + w->top_gap, max_width,
++                                         label, w3, ht * j + text_y, max_width,
+                                          TRUE, FALSE, ellipsis, TRUE, FALSE, NULL, NULL);
+         }
+         g_free(label);
+@@ -2893,7 +2908,7 @@ static gboolean _popup_draw(GtkWidget *widget,
+       {
+         set_color(cr, text_color);
+         gchar *lb = _build_label(w);
+-        _show_pango_text(w, context, cr, lb, 0, w->top_gap, w3 - first_label_width,
++        _show_pango_text(w, context, cr, lb, 0, text_y, w3 - first_label_width,
+                          FALSE, FALSE, PANGO_ELLIPSIZE_END, FALSE, TRUE, NULL, NULL);
+         g_free(lb);
+       }
+@@ -3402,12 +3417,12 @@ static void _popup_show(GtkWidget *widget)
+       if(d->populate) d->populate(widget, &module);
+ 
+       if(!d->entries->len) return;
+-      p->height = bh->line_height * d->entries->len
++      p->height = _entry_height(d) * d->entries->len
+                   + w->margin.top + w->margin.bottom + w->top_gap;
+ 
+-      pop->offset = d->active * bh->line_height;
++      pop->offset = d->active * _entry_height(d);
+       bh->mouse_x = 0;
+-      bh->mouse_y = d->active * bh->line_height + ht / 2;
++      bh->mouse_y = d->active * _entry_height(d) + ht / 2;
+       break;
+     }
+     default:
+diff --git a/src/common/android.h b/src/common/android.h
+index 19bf330512686dc46e57c045650f55a10a7db5e9..9cc66996ff5e91233f2404514aabec14156b9a0a 100644
+--- a/src/common/android.h
++++ b/src/common/android.h
+@@ -44,6 +44,13 @@ static inline gboolean dt_android_share(const char *const *paths, const int coun
+   return share != NULL;
+ }
+ 
++// Gallery apps only show files that Android was told about.
++static inline void dt_android_saved(const char *path)
++{
++  void (*saved)(const char *) = dt_android_host("tabraw_saved");
++  if(saved && g_str_has_prefix(path, "/storage/")) saved(path);
++}
++
+ // Fingers arrive as a mouse and, for swipes and pinches, as a touch pad. The
+ // app decides which one from what darktable says is under the finger.
+ typedef enum dt_android_under_t
+diff --git a/src/gui/gtk.c b/src/gui/gtk.c
+index 1be1cb3729e4e9f02260bbb5c1eb8cc9e3757787..dd2ef63caf4767750ec094839f12a0121b529c48 100644
+--- a/src/gui/gtk.c
++++ b/src/gui/gtk.c
+@@ -3249,6 +3249,15 @@ int dt_ui_panel_get_size(dt_ui_t *ui,
+         size = DT_UI_PANEL_BOTTOM_DEFAULT_SIZE;
+       else if(p == DT_UI_PANEL_FLEXI)
+         size = 300;
++#ifdef __ANDROID__
++      else
++      {
++        // wide enough for the names, and for sliders that a finger can set
++        GdkRectangle screen = { 0 };
++        gdk_monitor_get_geometry(gdk_display_get_monitor(gdk_display_get_default(), 0), &screen);
++        size = p == DT_UI_PANEL_RIGHT ? MIN(screen.width * 0.26, 380) : MIN(screen.width * 0.21, 310);
++      }
++#endif
+     }
+     g_free(key);
+     return size;
+@@ -5469,6 +5478,25 @@ void dt_ui_flexi_panel_get_cover(dt_ui_t *ui, int *left, int *right)
+ }
+ 
+ 
++// A toolbar needs room for all its buttons. On a tablet the panels beside it
++// need that room more, and beside another app there is none at all: there the
++// toolbar gets what is left, and is swiped sideways to reach the rest.
++static GtkWidget *_swiped_toolbar(GtkWidget *toolbar)
++{
++#ifdef __ANDROID__
++  GtkWidget *sw = gtk_scrolled_window_new(NULL, NULL);
++  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sw),
++                                 GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
++  gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(sw), TRUE);
++  gtk_container_add(GTK_CONTAINER(sw), toolbar);
++  gtk_viewport_set_shadow_type(GTK_VIEWPORT(gtk_bin_get_child(GTK_BIN(sw))), GTK_SHADOW_NONE);
++  gtk_widget_show_all(sw);
++  return sw;
++#else
++  return toolbar;
++#endif
++}
++
+ static void _ui_init_panel_top(dt_ui_t *ui,
+                                GtkWidget *container)
+ {
+@@ -5477,7 +5505,7 @@ static void _ui_init_panel_top(dt_ui_t *ui,
+   /* create the panel box */
+   ui->panels[DT_UI_PANEL_TOP] = widget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+   gtk_widget_set_hexpand(GTK_WIDGET(widget), TRUE);
+-  gtk_grid_attach(GTK_GRID(container), widget, 1, 0, 3, 1);
++  gtk_grid_attach(GTK_GRID(container), _swiped_toolbar(widget), 1, 0, 3, 1);
+   gtk_widget_set_name(widget, "top-hinter");
+ 
+   /* add container for top left */
+@@ -5552,7 +5580,7 @@ static void _ui_init_panel_center_top(dt_ui_t *ui,
+   gtk_widget_set_name(widget, "header-toolbar");
+   dt_gui_add_class(widget, "dt_big_btn_canvas");
+ 
+-  gtk_box_pack_start(GTK_BOX(container), widget, FALSE, TRUE, 0);
++  gtk_box_pack_start(GTK_BOX(container), _swiped_toolbar(widget), FALSE, TRUE, 0);
+ 
+   /* add container for center top left */
+   ui->containers[DT_UI_CONTAINER_PANEL_CENTER_TOP_LEFT] =
+@@ -5586,7 +5614,7 @@ static void _ui_init_panel_center_bottom(dt_ui_t *ui,
+     widget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+   gtk_widget_set_name(widget, "footer-toolbar");
+   dt_gui_add_class(widget, "dt_big_btn_canvas");
+-  gtk_box_pack_start(GTK_BOX(container), widget, FALSE, TRUE, 0);
++  gtk_box_pack_start(GTK_BOX(container), _swiped_toolbar(widget), FALSE, TRUE, 0);
+ 
+   /* adding the center bottom left toolbox */
+   ui->containers[DT_UI_CONTAINER_PANEL_CENTER_BOTTOM_LEFT] =
+@@ -6374,6 +6402,8 @@ void dt_gui_load_theme(const char *theme)
+   _add_theme_import(&themecss, datadir, "themes", "macos.css");
+ #elif defined(_WIN32)
+   _add_theme_import(&themecss, datadir, "themes", "windows.css");
++#elif defined(__ANDROID__)
++  _add_theme_import(&themecss, datadir, "themes", "android.css");
+ #else
+   _add_theme_import(&themecss, datadir, "themes", "linux.css");
+ #endif
+diff --git a/src/gui/gtk.h b/src/gui/gtk.h
+index 5b1e0e4dc49a1847f3e8debfae8fc21c625d9c3c..4c976650f2ed7604ddb2ad357ff03431ca1eb8fb 100644
+--- a/src/gui/gtk.h
++++ b/src/gui/gtk.h
+@@ -34,7 +34,11 @@ G_BEGIN_DECLS
+  * values. input should be defaulting to 96 DPI */
+ #define DT_PIXEL_APPLY_DPI(value) ((value) * darktable.gui->dpi_factor)
+ 
++#ifdef __ANDROID__
++#define DT_RESIZE_HANDLE_SIZE DT_PIXEL_APPLY_DPI(12) // a finger must find it
++#else
+ #define DT_RESIZE_HANDLE_SIZE DT_PIXEL_APPLY_DPI(5)
++#endif
+ 
+ typedef struct dt_gui_widgets_t
+ {
+diff --git a/src/imageio/imageio.c b/src/imageio/imageio.c
+index 1cfc959931defb46a8d01229ed5f0011ea786495..49c2383a26edeccb9518e4943b7314fda80d5024 100644
+--- a/src/imageio/imageio.c
++++ b/src/imageio/imageio.c
+@@ -16,6 +16,7 @@
+     along with darktable.  If not, see <http://www.gnu.org/licenses/>.
+ */
+ 
++#include "common/android.h"
+ #include "common/colorlabels.h"
+ #include "common/colorspaces.h"
+ #include "common/darktable.h"
+@@ -1028,20 +1029,25 @@ gboolean dt_imageio_export(const dt_imgid_t imgid,
+                            const int total,
+                            dt_export_metadata_t *metadata)
+ {
++  gboolean failed;
+   if(strcmp(format->mime(format_params), "x-copy") == 0)
+     /* This is a just a copy, skip process and just export */
+-    return (format->write_image(format_params, filename, NULL, icc_type,
++    failed = (format->write_image(format_params, filename, NULL, icc_type,
+                                icc_filename, NULL, 0, imgid, num, total, NULL,
+                                export_masks)) != 0;
+   else
+   {
+-    return dt_imageio_export_with_flags(imgid, filename, format, format_params,
++    failed = dt_imageio_export_with_flags(imgid, filename, format, format_params,
+                                         FALSE, FALSE, high_quality, upscale,
+                                         is_scaling, scale_factor, FALSE, NULL, copy_metadata,
+                                         export_masks, icc_type, icc_filename,
+                                         icc_intent, storage, storage_params,
+                                         num, total, metadata, -1);
+   }
++#ifdef __ANDROID__
++  if(!failed) dt_android_saved(filename);
++#endif
++  return failed;
+ }
+ 
+ 

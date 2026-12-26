@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 # build-darktable.sh configure|build|install|TARGET : cross-compile darktable for Android against the libraries from build-deps.sh
 set -eu
-what=${1:-build}; repo=$(cd "$(dirname "$0")/.." && pwd); top=$(dirname "$repo")
-work=${DT_WORK:-$top/work}; src=${DT_SRC:-$top/darktable}; vcpkg=${VCPKG_ROOT:-$HOME/gis-native/tools/vcpkg}
-t=arm64-android-dt; deps=$work/deps/$t; b=$work/build; out=$work/install
-export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$HOME/Android/Sdk/ndk/28.2.13676358}
-export PATH="$repo/scripts/bin:$HOME/tablet-ports/env/bin:$HOME/tablet-ports/env-gtk/bin:/usr/bin:/bin"; unset CONDA_PREFIX
+. "$(dirname "$0")/common.sh"
+what=${1:-build}; t=arm64-android-dt; deps=$work/deps/$t; b=$work/build; out=$work/install
+export PATH=$repo/scripts/bin:$PATH
 export PKG_CONFIG_LIBDIR=$deps/lib/pkgconfig:$deps/share/pkgconfig PKG_CONFIG_PATH=
-export CCACHE_DIR=$top/../cache/ccache-darktable CCACHE_MAXSIZE=5G CCACHE_NOHASHDIR=1 CCACHE_BASEDIR=$top
+export CCACHE_NOHASHDIR=1 CCACHE_BASEDIR=${CCACHE_BASEDIR:-$work}
 map="-ffile-prefix-map=$src=/darktable -ffile-prefix-map=$b=/build -ffile-prefix-map=$deps=/deps -ffile-prefix-map=$ANDROID_NDK_HOME=/ndk"
 cc=$(command -v ccache || true)
 cap(){ systemd-run --user --scope -q -p MemoryMax=${MEM:-8G} -p MemorySwapMax=1G nice -n 14 "$@"; }

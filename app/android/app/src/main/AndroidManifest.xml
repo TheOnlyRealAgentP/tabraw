@@ -31,6 +31,14 @@
             android:resizeableActivity="true"
             android:exported="false"/>
 
+        <activity
+            android:name=".RestartActivity"
+            android:process=":restart"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="false"/>
+
         <!-- Unpacks the program's files, then starts the activity above. -->
         <activity
             android:name=".SetupActivity"

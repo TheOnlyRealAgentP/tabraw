@@ -1,0 +1,559 @@
+Android: fingers and trackpads pan, pinch and swipe exactly; clean quit and restart
+
+The photo follows two fingers however slowly they move, and zooms past 100 %.
+The map can be pinched. A swipe is judged by what is under the finger, not by
+the windows around it, and never moves a module by accident. A photo that is
+sent while another is open opens too. The help and shortcut modes no longer
+stop swiping. Work in progress keeps the screen on.
+
+
+diff --git a/src/common/android.h b/src/common/android.h
+index 9cc66996ff5e91233f2404514aabec14156b9a0a..ce73704ded7270730a996aaf049120d6dbb3c4e1 100644
+--- a/src/common/android.h
++++ b/src/common/android.h
+@@ -51,6 +51,14 @@ static inline void dt_android_saved(const char *path)
+   if(saved && g_str_has_prefix(path, "/storage/")) saved(path);
+ }
+ 
++// The screen stays on while there is work to wait for: Android stops an app
++// that is out of sight.
++static inline void dt_android_busy(const gboolean busy)
++{
++  void (*set_busy)(int) = dt_android_host("tabraw_busy");
++  if(set_busy) set_busy(busy);
++}
++
+ // Fingers arrive as a mouse and, for swipes and pinches, as a touch pad. The
+ // app decides which one from what darktable says is under the finger.
+ typedef enum dt_android_under_t
+@@ -74,6 +82,10 @@ static inline gboolean dt_android_by_finger(void)
+   if(!by_finger) by_finger = dt_android_host("tabraw_by_finger");
+   return by_finger && by_finger();
+ }
++
++// Android has already taken the noise out of what a trackpad reports.
++#define DT_SMOOTH_PINCH TRUE
+ #else
++#define DT_SMOOTH_PINCH FALSE
+ #define dt_android_by_finger() FALSE
+ #endif
+diff --git a/src/common/darktable.c b/src/common/darktable.c
+index 6f54481185df30d97be9e2ede21599a0c4d6067a..1868e46069c1cdc751fff16ed2e75b0a2452eb2a 100644
+--- a/src/common/darktable.c
++++ b/src/common/darktable.c
+@@ -677,6 +677,13 @@ dt_imgid_t dt_load_from_string(const gchar *input,
+   else
+   {
+     // import a single image
++#ifdef __ANDROID__
++    // another app can send one at any time. The darkroom has to be left to
++    // open another image in it
++    const dt_view_t *view = darktable.view_manager ? dt_view_manager_get_current_view(darktable.view_manager) : NULL;
++    if(open_image_in_dr && view && !g_ascii_strcasecmp(view->module_name, "darkroom"))
++      dt_ctl_switch_mode_to("lighttable");
++#endif
+     gchar *directory = g_path_get_dirname((const gchar *)filename);
+     dt_film_t film;
+     const dt_filmid_t filmid = dt_film_new(&film, directory);
+diff --git a/src/control/progress.c b/src/control/progress.c
+index 68cf5dd980b90bc4353b7a44d28801d690867718..5f9f4683cbd9cf47e8c35ead907a3a9d16bfaedf 100644
+--- a/src/control/progress.c
++++ b/src/control/progress.c
+@@ -16,6 +16,7 @@
+     along with darktable.  If not, see <http://www.gnu.org/licenses/>.
+ */
+ 
++#include "common/android.h"
+ #include "common/dbus.h"
+ #include "control/progress.h"
+ #include "control/control.h"
+@@ -62,6 +63,9 @@ typedef struct _dt_progress_t
+ static void _global_progress_start(dt_control_t *control, dt_progress_t *progress)
+ {
+   control->progress_system.n_progress_bar++;
++#ifdef __ANDROID__
++  dt_android_busy(TRUE);
++#endif
+ 
+ #ifndef _WIN32
+ 
+@@ -180,6 +184,9 @@ static void _global_progress_set(dt_control_t *control, dt_progress_t *progress,
+ static void _global_progress_end(dt_control_t *control, dt_progress_t *progress)
+ {
+   control->progress_system.n_progress_bar--;
++#ifdef __ANDROID__
++  dt_android_busy(control->progress_system.n_progress_bar > 0);
++#endif
+ 
+   // find the biggest progress value among the remaining progress bars
+   control->progress_system.global_progress = 0.0;
+diff --git a/src/dtgtk/thumbtable.c b/src/dtgtk/thumbtable.c
+index 0344f52a88f83c30c8412f95d846d266a7f99c8c..c2ba8bb46ee04f829e720d5122a2b5cc6a261cf7 100644
+--- a/src/dtgtk/thumbtable.c
++++ b/src/dtgtk/thumbtable.c
+@@ -1159,9 +1159,11 @@ static void _event_pinch(GtkGesture *gesture,
+   if(table->mode != DT_THUMBTABLE_MODE_ZOOM) return;
+ 
+   static float begin_zoom = 1.0f;
++  static double rest_x = 0.0, rest_y = 0.0; // less than a pixel, for the next event
+ 
+   if(e->phase == GDK_TOUCHPAD_GESTURE_PHASE_BEGIN)
+   {
++    rest_x = rest_y = 0.0;
+     begin_zoom = (table->zoom > 0.0f) ? table->zoom
+                                       : dt_view_lighttable_get_zoom(darktable.view_manager);
+     return;
+@@ -1187,8 +1189,12 @@ static void _event_pinch(GtkGesture *gesture,
+   // what lets the user translate the grid without lifting their fingers.
+   if(e->dx != 0.0 || e->dy != 0.0)
+   {
+-    const int pdx = (int)-roundf(e->dx);
+-    const int pdy = (int)-roundf(e->dy);
++    rest_x -= e->dx;
++    rest_y -= e->dy;
++    const int pdx = (int)round(rest_x);
++    const int pdy = (int)round(rest_y);
++    rest_x -= pdx;
++    rest_y -= pdy;
+     if(pdx != 0 || pdy != 0)
+       _move(table, pdx, pdy, TRUE);
+   }
+@@ -1421,6 +1427,48 @@ static void _lighttable_expose_empty(cairo_t *cr,
+   pango_layout_set_tabs(layout, tabs);
+   pango_tab_array_free(tabs);
+ 
++#ifdef __ANDROID__
++  // one column of what is of use without a mouse and a keyboard
++  gchar *manual = _("here");
++  gchar *help = g_strjoin(NULL,
++    "<b>", _("there are no images in this collection"), "</b>",
++    lighttable ? "\n" : NULL,
++    "\n", _("if you have not imported any images yet"),
++    "\n", _("you can do so in the import module"),
++    "\n", _("try to relax the filter settings in the top panel"),
++    "\n", _("or add images in the collections module"),
++    "\n\n<b>", _("need help?"), "</b>",
++    "\n", _("to open the online manual click "), "<u>", manual, "</u>",
++    NULL);
++  dt_gui_gtk_set_source_rgb(cr, DT_GUI_COLOR_LIGHTTABLE_FONT);
++  cairo_move_to(cr, offx, offy);
++  pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
++  pango_layout_set_markup(layout, help, -1);
++  pango_cairo_show_layout(cr, layout);
++  g_free(help);
++
++  if(lighttable)
++  {
++    PangoRectangle line, last;
++    pango_layout_line_get_pixel_extents(pango_layout_get_line_readonly(layout, 0), NULL, &line);
++    pango_layout_line_get_pixel_extents(pango_layout_get_line_readonly(layout, 8), NULL, &last);
++    dt_gui_gtk_set_source_rgba(cr, DT_GUI_COLOR_LIGHTTABLE_FONT, 0.3f);
++    cairo_set_line_width(cr, DT_PIXEL_APPLY_DPI(3));
++    const float start = offx - DT_PIXEL_APPLY_DPI(10);
++    _line_to_module(cr, width, line, offx, offy, 3, start, "import");
++    _line_to_module(cr, width, line, offx, offy, 5, start, "collect");
++
++    // the whole line opens the manual: "here" is small for a finger
++    lighttable->manual_button.width = last.width;
++    lighttable->manual_button.height = 2 * line.height;
++    lighttable->manual_button.x = offx + last.width;
++    lighttable->manual_button.y = offy + 9.5 * line.height;
++  }
++  pango_font_description_free(desc);
++  g_object_unref(layout);
++  return;
++#endif
++
+   const gboolean hover = (dt_act_on_get_algorithm() == DT_ACT_ON_HOVER);
+ #define RGHT "\t   ",
+   gchar *here = _("here"), *text = g_strjoin(NULL,
+diff --git a/src/gui/about.c b/src/gui/about.c
+index cb0295b9f49389fc4e367fec8abcea8564423d7d..12dae433d6b7db1cc2f6ac2fff7a984a8f1d6837 100644
+--- a/src/gui/about.c
++++ b/src/gui/about.c
+@@ -37,6 +37,12 @@ void darktable_show_about_dialog()
+   g_free(copyright);
+   gtk_about_dialog_set_comments(GTK_ABOUT_DIALOG(dialog),
+                                 _("organize and develop images from digital cameras"));
++#ifdef __ANDROID__
++  gtk_about_dialog_set_comments(GTK_ABOUT_DIALOG(dialog),
++                                "TabRaw is an unofficial build of darktable for Android tablets.\n"
++                                "Please don't report its problems to the darktable project:\n"
++                                "https://github.com/TheOnlyRealAgentP/tabraw/issues");
++#endif
+   gtk_about_dialog_set_website(GTK_ABOUT_DIALOG(dialog), "https://www.darktable.org/");
+   gtk_about_dialog_set_website_label(GTK_ABOUT_DIALOG(dialog), "website");
+   const dt_logo_season_t season = dt_util_get_logo_season();
+diff --git a/src/gui/gtk.c b/src/gui/gtk.c
+index dd2ef63caf4767750ec094839f12a0121b529c48..dd31c754e11c9ea096ffd6bfab437b2dc75b3422 100644
+--- a/src/gui/gtk.c
++++ b/src/gui/gtk.c
+@@ -1656,6 +1656,10 @@ static gboolean _configure(GtkWidget *da,
+ // center fits or every column is at its floor. As in _handle_panel_widths,
+ // the panels do not grow back: lost panel width can be dragged back, a lost
+ // canvas cannot
++#ifdef __ANDROID__
++static int _window_w = 0; // the main window's width at its last change
++#endif
++
+ static void _enforce_center_width(void)
+ {
+   if(!g_atomic_int_get(&darktable.gui_running))
+@@ -1668,6 +1672,9 @@ static void _enforce_center_width(void)
+ 
+   int app_window_w = 0;
+   gtk_window_get_size(GTK_WINDOW(main_window), &app_window_w, NULL);
++#ifdef __ANDROID__
++  _window_w = app_window_w;
++#endif
+ 
+   int fixed_w = darktable.gui->dpi_factor * dt_conf_get_int("min_center_width");
+   if(gtk_widget_get_visible(darktable.gui->widgets.left_border))
+@@ -1685,6 +1692,11 @@ static void _enforce_center_width(void)
+   {
+     GtkWidget *p = ui->panels[cols[i]];
+     if(p && gtk_widget_get_visible(p)) w[i] = gtk_widget_get_allocated_width(p);
++#ifdef __ANDROID__
++    // a tablet's window changes size all the time, when it is turned or beside
++    // another app: start from the width the user knows, so that it comes back
++    if(w[i]) w[i] = MAX(dt_ui_panel_get_size(ui, cols[i]), min_w);
++#endif
+     total += w[i];
+   }
+ 
+@@ -1698,8 +1710,16 @@ static void _enforce_center_width(void)
+     const int give = MIN(w[widest] - min_w, excess);
+     w[widest] -= give;
+     excess -= give;
++#ifndef __ANDROID__
+     dt_ui_panel_set_size(ui, cols[widest], w[widest]);
++#endif
+   }
++
++#ifdef __ANDROID__
++  // and don't store what is only for now
++  for(size_t i = 0; i < G_N_ELEMENTS(cols); i++)
++    if(w[i]) gtk_widget_set_size_request(ui->panels[cols[i]], w[i], -1);
++#endif
+ }
+ 
+ static gboolean _window_configure(GtkWidget *da,
+@@ -2074,6 +2094,7 @@ static void _tell_what_is_under(GtkWidget *widget)
+ {
+   int kinds = 0;
+   double step_x = 1.0, step_y = 1.0;
++  gboolean list = FALSE;
+   // graphs, scrollbars and such are dragged in every direction
+   gboolean dragged = GTK_IS_SCROLLBAR(widget) || GTK_IS_PANED(widget)
+                      || (GTK_IS_DRAWING_AREA(widget) && !DT_IS_BAUHAUS_WIDGET(widget));
+@@ -2110,14 +2131,23 @@ static void _tell_what_is_under(GtkWidget *widget)
+         kinds |= DT_ANDROID_UNDER_HORIZONTAL;
+         step_x = _scroll_step(h);
+       }
++      GtkPolicyType policy = GTK_POLICY_NEVER;
++      gtk_scrolled_window_get_policy(GTK_SCROLLED_WINDOW(w), NULL, &policy);
++      if(policy != GTK_POLICY_NEVER) list = TRUE;
+     }
+   }
++  // swiping over a short list does nothing, rather than moving what is in it
++  if(list) kinds |= DT_ANDROID_UNDER_VERTICAL;
+   dt_android_under(kinds, step_x, step_y);
+ }
+ 
+-static void _event_handler(GdkEvent *event, gpointer user_data)
++void dt_gui_do_event(GdkEvent *event, gpointer user_data)
+ {
+-  if(event->type == GDK_MOTION_NOTIFY || event->type == GDK_ENTER_NOTIFY)
++  // the windows around the one under the finger are entered first
++  const gboolean enters = event->type == GDK_ENTER_NOTIFY
++                          && event->crossing.detail != GDK_NOTIFY_VIRTUAL
++                          && event->crossing.detail != GDK_NOTIFY_NONLINEAR_VIRTUAL;
++  if(event->type == GDK_MOTION_NOTIFY || enters)
+   {
+     GtkWidget *widget = gtk_get_event_widget(event);
+     if(widget) _tell_what_is_under(widget);
+@@ -2129,7 +2159,7 @@ static void _event_handler(GdkEvent *event, gpointer user_data)
+ int dt_gui_gtk_init(dt_gui_gtk_t *gui)
+ {
+ #ifdef __ANDROID__
+-  gdk_event_handler_set(_event_handler, NULL, NULL);
++  gdk_event_handler_set(dt_gui_do_event, NULL, NULL);
+ #endif
+ 
+   // force gtk3 to use normal scroll bars instead of the popup
+@@ -3065,6 +3095,11 @@ void dt_ui_scrollbars_show(dt_ui_t *ui,
+ 
+ static void _handle_panel_widths(const dt_ui_panel_t p)
+ {
++#ifdef __ANDROID__
++  _enforce_center_width();
++  return;
++#endif
++
+   if(!g_atomic_int_get(&darktable.gui_running))
+     // we don't want to change panels while the gui isn't fully initialized
+     return;
+@@ -3255,6 +3290,9 @@ int dt_ui_panel_get_size(dt_ui_t *ui,
+         // wide enough for the names, and for sliders that a finger can set
+         GdkRectangle screen = { 0 };
+         gdk_monitor_get_geometry(gdk_display_get_monitor(gdk_display_get_default(), 0), &screen);
++        // the window learns its new size before the screen does. Asking the
++        // window here would ask the panels again, without end
++        screen.width = MAX(screen.width, _window_w);
+         size = p == DT_UI_PANEL_RIGHT ? MIN(screen.width * 0.26, 380) : MIN(screen.width * 0.21, 310);
+       }
+ #endif
+diff --git a/src/gui/gtk.h b/src/gui/gtk.h
+index 4c976650f2ed7604ddb2ad357ff03431ca1eb8fb..65fe8879a16b61e5d9fe956518634d778c7abf3d 100644
+--- a/src/gui/gtk.h
++++ b/src/gui/gtk.h
+@@ -779,6 +779,11 @@ GtkGesture *(dt_gui_connect_drag)(GtkWidget *widget,
+   ASSERT_FUNC_TYPE(drag_update, void(*)(GtkGestureDrag *, double, double, __typeof__(data))), \
+   dt_gui_connect_drag(GTK_WIDGET(widget), G_CALLBACK(drag_begin), G_CALLBACK(drag_end), G_CALLBACK(drag_update), (data)))
+ 
++#ifdef __ANDROID__
++// gtk_main_do_event(), which also tells the app what is under a finger
++void dt_gui_do_event(GdkEvent *event, gpointer user_data);
++#endif
++
+ /* pinch to zoom via GtkGestureZoom: the old GTK3-only "event" signal
+  * handler forwarded raw GDK_TOUCHPAD_PINCH events; the phase field becomes
+  * the begin / scale-changed / end signals (and "end" fires on cancel as
+diff --git a/src/libs/tools/global_toolbox.c b/src/libs/tools/global_toolbox.c
+index a8cb4c6b5f584a04374c3c8cc3a420dcd9d0d2ec..767fa55d7a9f2102b120ed0abb2ab9a1d69ddeb4 100644
+--- a/src/libs/tools/global_toolbox.c
++++ b/src/libs/tools/global_toolbox.c
+@@ -819,6 +819,15 @@ static void _lib_filter_grouping_button_clicked(GtkWidget *widget, gpointer user
+ #endif // USE_LUA
+ }
+ 
++static void _do_event(GdkEvent *event, gpointer data)
++{
++#ifdef __ANDROID__
++  dt_gui_do_event(event, data);
++#else
++  gtk_main_do_event(event);
++#endif
++}
++
+ static void _main_do_event_help(GdkEvent *event, gpointer data)
+ {
+   dt_lib_tool_preferences_t *d = (dt_lib_tool_preferences_t *)data;
+@@ -872,7 +881,7 @@ static void _main_do_event_help(GdkEvent *event, gpointer data)
+       break;
+   }
+ 
+-  if(!handled) gtk_main_do_event(event);
++  if(!handled) _do_event(event, NULL);
+ }
+ 
+ // Don't save across sessions (window managers role)
+@@ -1053,7 +1062,7 @@ static void _main_do_event_keymap(GdkEvent *event, gpointer data)
+     break;
+   }
+ 
+-  gtk_main_do_event(event);
++  _do_event(event, NULL);
+ }
+ 
+ static void _lib_help_button_clicked(GtkWidget *widget, gpointer user_data)
+@@ -1068,7 +1077,7 @@ static void _lib_help_button_clicked(GtkWidget *widget, gpointer user_data)
+   {
+     dt_control_allow_change_cursor();
+     dt_control_clear_temp_cursor();
+-    gdk_event_handler_set((GdkEventFunc)gtk_main_do_event, NULL, NULL);
++    gdk_event_handler_set(_do_event, NULL, NULL);
+   }
+ }
+ 
+@@ -1085,7 +1094,7 @@ static void _lib_keymap_button_clicked(GtkWidget *widget, gpointer user_data)
+     darktable.control->mapping_widget = NULL;
+     dt_control_allow_change_cursor();
+     dt_control_change_cursor("default");
+-    gdk_event_handler_set((GdkEventFunc)gtk_main_do_event, NULL, NULL);
++    gdk_event_handler_set(_do_event, NULL, NULL);
+   }
+ }
+ 
+diff --git a/src/main.c b/src/main.c
+index ac5f6107d852686347d7dd981b4c96fb5d7b7096..bef3bd29d8165423f8a0c7f9ad7fb4e423b337b7 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -253,6 +253,12 @@ int main(int argc, char *argv[])
+ 
+   dt_cleanup();
+ 
++#ifdef __ANDROID__
++  // the app around darktable ends the process, or starts it again:
++  // exit() would clean up under Android's own threads, which still run
++  return darktable.restart ? 75 : 0;
++#endif
++
+   if(darktable.restart && darktable.restart_argv)
+   {
+     char **restart_argv = darktable.restart_argv;
+diff --git a/src/views/darkroom.c b/src/views/darkroom.c
+index 69c05eea6933906ea1907a5b82db9d2b4db2f9f3..79a1e0b96ae794e610c95770a3fb41c9c8a4d77a 100644
+--- a/src/views/darkroom.c
++++ b/src/views/darkroom.c
+@@ -16,6 +16,7 @@
+     along with darktable.  If not, see <http://www.gnu.org/licenses/>.
+ */
+ 
++#include "common/android.h"
+ #include "common/gdk_event_utils.h"
+ /** this is the view for the darkroom module.  */
+ 
+@@ -4881,9 +4882,11 @@ gboolean gesture_pinch(dt_view_t *self,
+   static float pinch_begin_tscale = 0.0f;
+   static float prev_scale = 1.0f;
+   static float zoom_pan_score = 0.0f;
++  static float moved_x = 0.0f, moved_y = 0.0f; // of fingers on a screen
+ 
+   if(phase == GDK_TOUCHPAD_GESTURE_PHASE_BEGIN)
+   {
++    moved_x = moved_y = 0.0f;
+     pinch_begin_tscale =
+       dt_dev_get_zoom_scale(&dev->full, dev->full.zoom, 1 << dev->full.closeup, FALSE)
+       * dev->full.ppd;
+@@ -4942,6 +4945,14 @@ gboolean gesture_pinch(dt_view_t *self,
+   // If zoom is dominant or the pan component is within the deadzone zero that component.
+   eff_dx = (zoom_dominant || fabsf(eff_dx) < PINCH_PAN_DEADZONE_PX) ? 0.0f : eff_dx;
+   eff_dy = (zoom_dominant || fabsf(eff_dy) < PINCH_PAN_DEADZONE_PX) ? 0.0f : eff_dy;
++  if(dt_android_by_finger())
++  {
++    // the photo stays under the fingers, however slowly they move
++    eff_dx = dx;
++    eff_dy = dy;
++    moved_x -= dx;
++    moved_y -= dy;
++  }
+   prev_scale = (float)scale;
+ 
+   if(eff_dx != 0.0f || eff_dy != 0.0f)
+@@ -4955,8 +4966,12 @@ gboolean gesture_pinch(dt_view_t *self,
+ 
+   const float ppd = dev->full.ppd;
+   const float fitscale = dt_dev_get_zoom_scale(&dev->full, DT_ZOOM_FIT, 1.0f, FALSE);
+-  const float tscalefloor = MIN(0.5f * fitscale * ppd, 1.0f);
+   const float tscaletop = 16.0f;
++  // fingers have no CTRL to go beyond 100% with, so nothing stops them there
++  const gboolean fingers = dt_android_by_finger();
++  const float tscalefloor = fingers && constrained
++    ? MIN(fitscale * ppd, tscaletop)
++    : MIN(0.5f * fitscale * ppd, 1.0f);
+   const float tscale = CLAMP(pinch_begin_tscale * scale, tscalefloor, tscaletop);
+ 
+   // Keep pinch fully continuous for a smartphone-like feeling, including at high zoom.
+@@ -4967,8 +4982,8 @@ gboolean gesture_pinch(dt_view_t *self,
+   // anchoring (it computes mouse_off via x - border - 0.5 * port->width).
+   int ox, oy;
+   gdk_window_get_origin(gtk_widget_get_window(dt_ui_center(darktable.gui->ui)), &ox, &oy);
+-  const float x_local = (float)x - ox;
+-  const float y_local = (float)y - oy;
++  const float x_local = (float)x - ox + moved_x;
++  const float y_local = (float)y - oy + moved_y;
+   dt_print(DT_DEBUG_INPUT,
+            "[darkroom pinch] update x=%.1f y=%.1f (local=%.1f,%.1f origin=%d,%d"
+            " border=%d port=%dx%d) raw_dx=%.3f raw_dy=%.3f"
+@@ -4978,7 +4993,8 @@ gboolean gesture_pinch(dt_view_t *self,
+            dev->full.border_size, dev->full.width, dev->full.height,
+            dx, dy, eff_dx, eff_dy, zoom_pan_score, zoom_dominant,
+            scale, state, tscale, tscalefloor, tscaletop, zoom_scale);
+-  dt_dev_zoom_move(&dev->full, DT_ZOOM_FREE, zoom_scale, 0, x_local, y_local, constrained);
++  dt_dev_zoom_move(&dev->full, DT_ZOOM_FREE, zoom_scale, 0, x_local, y_local,
++                   constrained && !fingers);
+ 
+   return TRUE;
+ }
+diff --git a/src/views/lighttable.c b/src/views/lighttable.c
+index 560083cec5d528b2692d91748e70f19ac1eccbab..f9078907f6353b0bbf3ae83c780cfb8f02442e88 100644
+--- a/src/views/lighttable.c
++++ b/src/views/lighttable.c
+@@ -16,6 +16,7 @@
+ */
+ /** this is the view for the lighttable module.  */
+ 
++#include "common/android.h"
+ #include "common/extra_optimizations.h"
+ 
+ #include "bauhaus/bauhaus.h"
+@@ -829,7 +830,7 @@ gboolean gesture_pinch(dt_view_t *self,
+   // accumulated noise to a single event step (~0.4%), well within the 1% threshold.
+   const float scale_increment = (float)(scale / prev_scale) - 1.0f;
+   prev_scale = scale;
+-  if(fabsf(scale_increment) > 0.01f)
++  if(fabsf(scale_increment) > (DT_SMOOTH_PINCH ? 0.0f : 0.01f))
+   {
+     const float zoom_delta = scale_increment * 5.0f;
+     dt_print(DT_DEBUG_INPUT,
+diff --git a/src/views/map.c b/src/views/map.c
+index 269e34381e010cb89a6bcc800b2393335e854261..8e241c0e4ca5de6034e7d98ad3c263e06034796e 100644
+--- a/src/views/map.c
++++ b/src/views/map.c
+@@ -219,6 +219,11 @@ static void _view_map_scroll_cb(GtkEventControllerScroll *controller,
+                                  gdouble dx,
+                                  gdouble dy,
+                                  dt_view_t *self);
++#ifdef __ANDROID__
++static void _view_map_pinch_cb(GtkGesture *gesture,
++                               const dt_gui_pinch_event_t *e,
++                               gpointer user_data);
++#endif
+ /* callback that handles clicks on the map */
+ static void _view_map_click_pressed_cb(GtkGestureSingle *gesture,
+                                         int n_press,
+@@ -775,6 +780,9 @@ void init(dt_view_t *self)
+ 
+     gtk_drag_dest_set(GTK_WIDGET(lib->map), GTK_DEST_DEFAULT_ALL,
+                       target_list_internal, n_targets_internal, GDK_ACTION_MOVE);
++#ifdef __ANDROID__
++    dt_gui_connect_pinch(GTK_WIDGET(lib->map), _view_map_pinch_cb, (gpointer)self);
++#endif
+     GtkEventController *scroll_controller =
+       dt_gui_connect_scroll(GTK_WIDGET(lib->map),
+                             GTK_EVENT_CONTROLLER_SCROLL_VERTICAL
+@@ -2063,6 +2071,43 @@ static gboolean _zoom_and_center(const gint x,
+   return TRUE;
+ }
+ 
++#ifdef __ANDROID__
++// the map has whole zoom levels only: one for each time the distance between
++// the fingers doubles or halves
++static void _view_map_pinch_cb(GtkGesture *gesture,
++                               const dt_gui_pinch_event_t *e,
++                               gpointer user_data)
++{
++  dt_map_t *lib = ((dt_view_t *)user_data)->data;
++  static double last = 1.0;
++  static double rest_x = 0.0, rest_y = 0.0; // less than a pixel, for the next event
++  if(e->phase == GDK_TOUCHPAD_GESTURE_PHASE_BEGIN)
++  {
++    last = 1.0;
++    rest_x = rest_y = 0.0;
++  }
++  if(e->phase != GDK_TOUCHPAD_GESTURE_PHASE_UPDATE || e->scale <= 0.0) return;
++
++  rest_x += e->dx;
++  rest_y += e->dy;
++  const int dx = (int)round(rest_x), dy = (int)round(rest_y);
++  rest_x -= dx;
++  rest_y -= dy;
++  osm_gps_map_scroll(lib->map, dx, dy);
++  // each level is twice as large as the one before
++  if(e->scale / last > 1.5)
++  {
++    osm_gps_map_zoom_in(lib->map);
++    last *= 2.0;
++  }
++  else if(e->scale / last < 1.0 / 1.5)
++  {
++    osm_gps_map_zoom_out(lib->map);
++    last /= 2.0;
++  }
++}
++#endif
++
+ static void _view_map_scroll_cb(GtkEventControllerScroll *controller,
+                                 gdouble dx,
+                                 gdouble dy,

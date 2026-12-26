@@ -1,7 +1,7 @@
 //! The Android side: draws into the activity's surface, passes on what the user does, and starts the program.
 //! The Java half is `Native.java`; events come in on Android's main thread and only get queued here.
 
-use crate::{Canvas, Config, Cursor, Host, Input, Rect, Sender, start};
+use crate::{Canvas, Config, Cursor, Host, Input, Phase, Rect, Sender, start};
 use jni::objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{JNIEnv, JavaVM};
@@ -107,6 +107,14 @@ impl Host for Activity {
     }
     fn finished(&mut self) {
         self.call("onFinished", "()V", |_| Ok(vec![]));
+    }
+}
+
+fn phase(what: jint) -> Phase {
+    match what {
+        0 => Phase::Start,
+        1 => Phase::Move,
+        _ => Phase::End,
     }
 }
 
@@ -236,6 +244,14 @@ fn symbol(library: &CStr, name: &CStr) -> Option<*mut c_void> {
     }
 }
 
+/// For the program: whether there is work the user waits for.
+#[unsafe(no_mangle)]
+pub extern "C" fn tabraw_busy(busy: c_int) {
+    if let Some(a) = &*ACTIVITY.lock().unwrap() {
+        a.call("onBusy", "(Z)V", |_| Ok(vec![jni::objects::JValueGen::Bool((busy != 0) as jboolean)]));
+    }
+}
+
 /// For the program: a picture was saved here.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tabraw_saved(path: *const c_char) {
@@ -339,6 +355,12 @@ native!(Java_io_github_theonlyrealagentp_tabraw_Native_pointerButton(button: jin
 });
 native!(Java_io_github_theonlyrealagentp_tabraw_Native_pointerScroll(x: jfloat, y: jfloat, time: jlong) {
     send(Input::PointerScroll { x: x as f64, y: y as f64, time: time as u32 })
+});
+native!(Java_io_github_theonlyrealagentp_tabraw_Native_padScroll(what: jint, x: jfloat, y: jfloat, time: jlong) {
+    send(Input::PadScroll { phase: phase(what), x: x as f64, y: y as f64, time: time as u32 })
+});
+native!(Java_io_github_theonlyrealagentp_tabraw_Native_padPinch(what: jint, scale: jfloat, time: jlong) {
+    send(Input::PadPinch { phase: phase(what), scale: scale as f64, time: time as u32 })
 });
 native!(Java_io_github_theonlyrealagentp_tabraw_Native_pointerLeave() { send(Input::PointerLeave) });
 native!(Java_io_github_theonlyrealagentp_tabraw_Native_key(code: jint, pressed: jboolean, time: jlong) {

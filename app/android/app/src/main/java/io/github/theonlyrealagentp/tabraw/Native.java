@@ -16,6 +16,7 @@ final class Native {
         void openUri(String uri);
         void share(String[] paths);
         void saved(String path);
+        void busy(boolean busy);
     }
 
     static volatile Listener listener;
@@ -35,6 +36,10 @@ final class Native {
     static native void pointerMove(float x, float y, long time);
     static native void pointerButton(int button, boolean pressed, long time);
     static native void pointerScroll(float x, float y, long time);
+    /** Two fingers on a trackpad moved by x and y. */
+    static native void padScroll(int what, float x, float y, long time);
+    /** Two fingers on a trackpad are this much further apart than at the last call. */
+    static native void padPinch(int what, float scale, long time);
     static native void pointerLeave();
     static native void key(int code, boolean pressed, long time);
     static native void text(int what, String text);
@@ -84,6 +89,12 @@ final class Native {
     private static void onSaved(String path) {
         Listener l = listener;
         if (l != null) l.saved(path);
+    }
+
+    @SuppressWarnings("unused")
+    private static void onBusy(boolean busy) {
+        Listener l = listener;
+        if (l != null) l.busy(busy);
     }
 
     private Native() {}

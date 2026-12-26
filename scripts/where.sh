@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # where.sh [crash]: end the running test build on the emulator and show what its darktable thread was doing, with function names.
 # With "crash": the last crash instead.
-A="adb -s ${SERIAL:-emulator-5586}"; P=io.github.theonlyrealagentp.tabraw; w=~/tablet-ports/darktable/work
-S=$(ls -d ~/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin)
+. "$(dirname "$0")/common.sh"
+w=$work; S=$(ls -d $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin)
 if [ "${1:-}" != crash ]; then $A logcat -b crash -c; p=$($A shell pidof $P); t=$($A shell ps -T -p $p -o TID,CMD | awk '$2=="darktable"{print $1;exit}'); $A shell su 0 kill -ABRT $t; sleep 4; fi
 $A logcat -d -b crash > /tmp/dtcrash.txt; grep -aE "signal |Abort" /tmp/dtcrash.txt | head -3 | cut -c30-250
 grep -aE '#[0-9]+ pc .*/lib/arm64/' /tmp/dtcrash.txt | sed -E 's/.*#([0-9]+) pc ([0-9a-f]+).*\/([^\/ ]+\.so) *(.*)/\1 \2 \3 \4/' | awk '$1+0<p{exit}{p=$1+0;print}' | head -${N:-30} | while read -r n a l rest; do
