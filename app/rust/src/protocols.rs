@@ -149,6 +149,7 @@ smithay::delegate_compositor!(State);
 smithay::delegate_shm!(State);
 smithay::delegate_output!(State);
 smithay::delegate_seat!(State);
+smithay::delegate_pointer_gestures!(State);
 smithay::delegate_tablet_manager!(State);
 smithay::delegate_xdg_shell!(State);
 smithay::delegate_data_device!(State);

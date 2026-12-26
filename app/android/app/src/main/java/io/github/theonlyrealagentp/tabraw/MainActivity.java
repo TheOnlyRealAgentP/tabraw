@@ -240,11 +240,43 @@ public class MainActivity extends Activity implements Native.Listener {
             {"XCURSOR_PATH", new File(share, "icons").getPath()}, {"GSETTINGS_SCHEMA_DIR", new File(share, "glib-2.0/schemas").getPath()}, {"GSETTINGS_BACKEND", "keyfile"},
             {"GDK_PIXBUF_MODULE_FILE", new File(run, "loaders.cache").getPath()}, {"FONTCONFIG_FILE", new File(run, "fonts.conf").getPath()},
             {"GIO_MODULE_DIR", gio.getPath()}, {"SSL_CERT_FILE", certificates.getPath()}, {"NO_AT_BRIDGE", "1"},
+            // No message bus here. Without an address GLib starts a program to look for one, which never answers.
+            {"DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"}, {"DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent"},
             // Android decides which cores an app gets, and changes it while the app runs.
             {"KMP_AFFINITY", "disabled"},
+            {"TZ", java.util.TimeZone.getDefault().getID()}, {"TZDIR", timeZone(java.util.TimeZone.getDefault().getID()).getPath()},
             {"LANG", locale.getLanguage() + "_" + locale.getCountry() + ".UTF-8"},
         };
         for (String[] e : env) Native.setenv(e[0], e[1]);
+        if (android.os.Build.SUPPORTED_ABIS[0].startsWith("x86")) Native.setenv("TABRAW_NO_SHELL", "1");
+    }
+
+    /** Android has all time zones in one file. GLib wants a folder with a file for each, and only needs this one. */
+    private File timeZone(String id) throws IOException {
+        File folder = folder(new File(getFilesDir(), "zoneinfo"));
+        String zones = "/apex/com.android.tzdata/etc/tz/";
+        if (!new File(zones, "tzdata").canRead()) zones += "versioned/" + (Build.VERSION.SDK_INT >= 36 ? 9 : 8) + "/";
+        try (java.io.RandomAccessFile all = new java.io.RandomAccessFile(zones + "tzdata", "r")) {
+            all.seek(12); // "tzdata2026a" and a zero
+            int index = all.readInt(), data = all.readInt();
+            byte[] name = new byte[40];
+            for (all.seek(index); all.getFilePointer() < data; ) {
+                all.readFully(name);
+                int start = all.readInt(), length = all.readInt();
+                all.readInt();
+                if (!new String(name, StandardCharsets.UTF_8).trim().equals(id)) continue;
+                byte[] zone = new byte[length];
+                all.seek(data + (long) start);
+                all.readFully(zone);
+                File file = new File(folder, id);
+                file.getParentFile().mkdirs();
+                Files.write(file.toPath(), zone);
+                break;
+            }
+        } catch (Exception e) {
+            Log.w("tabraw", "No time zone data: times are shown in UTC", e);
+        }
+        return folder;
     }
 
     /** Android keeps all libraries in one folder; the program looks for its plug-ins in several. */

@@ -2,6 +2,7 @@
 //! processor and handed to a [`Host`], which is an Android activity or, for tests, a PNG file.
 
 mod draw;
+mod fingers;
 mod protocols;
 mod server;
 mod text_input;

@@ -236,6 +236,18 @@ fn symbol(library: &CStr, name: &CStr) -> Option<*mut c_void> {
     }
 }
 
+/// For the program: what is under the pointer, see [`crate::fingers::set_under`].
+#[unsafe(no_mangle)]
+pub extern "C" fn tabraw_under(kinds: c_int, step_x: f64, step_y: f64) {
+    crate::fingers::set_under(kinds, step_x, step_y);
+}
+
+/// For the program: whether the user's last action was with a finger.
+#[unsafe(no_mangle)]
+pub extern "C" fn tabraw_by_finger() -> c_int {
+    crate::fingers::by_finger().into()
+}
+
 /// For the program: opens a web page or folder in another app.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tabraw_open_uri(uri: *const c_char) {
@@ -278,6 +290,12 @@ pub extern "system" fn Java_io_github_theonlyrealagentp_tabraw_Native_setSurface
     // Waits for a frame that is being drawn, as Android takes the surface away right after this.
     *SURFACE.lock().unwrap() = new;
     send(Input::Visible(visible));
+    if !visible {
+        // Android may end the app without a word from now on: let the program write everything to disk.
+        if let Some(save) = symbol(c"libdarktable.so", c"dt_android_background") {
+            unsafe { std::mem::transmute::<*mut c_void, extern "C" fn()>(save)() }
+        }
+    }
 }
 
 native!(Java_io_github_theonlyrealagentp_tabraw_Native_resize(width: jint, height: jint, scale: jint, refresh_mhz: jint) {

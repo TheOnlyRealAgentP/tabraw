@@ -20,7 +20,8 @@ configure) mkdir -p "$b"; cap cmake -G Ninja -S "$src" -B "$b" -DCMAKE_BUILD_TYP
   -DCMAKE_SHARED_LINKER_FLAGS="-L$deps/lib" -DCMAKE_MODULE_LINKER_FLAGS="-L$deps/lib" -DCMAKE_EXE_LINKER_FLAGS="-L$deps/lib" -DPROJECT_VERSION=5.8.0 -DBINARY_PACKAGE_BUILD=ON -DBUILD_TESTING=OFF -DTESTBUILD_OPENCL_PROGRAMS=OFF \
   -DUSE_COLORD=OFF -DUSE_KWALLET=OFF -DUSE_LIBSECRET=OFF -DUSE_CAMERA_SUPPORT=OFF -DUSE_GMIC=OFF -DUSE_SDL2=OFF -DUSE_PORTMIDI=OFF \
   -DBUILD_PRINT=OFF -DBUILD_CMSTEST=OFF -DUSE_MCP=OFF -DBUILD_RS_IDENTIFY=OFF -DUSE_AI=OFF -DUSE_WAYLAND=OFF -DDONT_USE_INTERNAL_LUA=OFF ${EXTRA:-} ;;
-build) cap ninja -C "$b" -j${JOBS:-6} -k ${KEEP:-1} ;;
+build) cmake "$b" > /dev/null # darktable copies its scripts and settings while configuring
+  cap ninja -C "$b" -j${JOBS:-6} -k ${KEEP:-1} ;;
 install) DESTDIR=$out cap cmake --install "$b" --strip ;;
 *) cap ninja -C "$b" -j${JOBS:-6} "$what" ;;
 esac

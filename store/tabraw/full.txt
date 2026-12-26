@@ -1,0 +1,26 @@
+TabRaw is a darkroom for Android tablets: the real desktop program for camera raw files, with its library, all its modules and its export, not a cut-down editor.
+
+It is an unofficial build of darktable 5.8, made from the original source code. It is not made, endorsed or supported by the darktable project.
+
+WHAT YOU CAN DO
+• Open raw files from hundreds of cameras (CR2, CR3, NEF, ARW, RAF, ORF, RW2, DNG and more), and JPEG, TIFF, PNG and HEIF
+• Develop without touching the original: every step can be changed or switched off later
+• Use the scene-referred workflow with exposure, color calibration, filmic, sigmoid, tone equalizer, denoising and lens correction
+• Limit any change to a part of the picture with drawn and color masks
+• Rate, tag, filter and compare photos in the light table
+• See where photos were taken on a map
+• Export to JPEG, PNG, TIFF, WebP, AVIF and more, or share straight to another app
+• Edits are kept in .xmp files next to the photo, the same as on a computer
+
+GOOD TO KNOW
+• Best on a tablet of 10 inches or more with 8 GB of memory.
+• Needs a 64-bit ARM tablet with Android 12 or later.
+• A pen, mouse or keyboard helps with small sliders, but fingers work.
+• Not in it: importing from a camera over USB, printing, and HEIF export.
+
+YOUR FILES AND PRIVACY
+The app asks for access to files so it can work with photos and their .xmp files in your own folders and on an SD card. You can say no and still use the app's own folder. The internet is used only for the map view. There are no accounts, ads or tracking, and the developer receives nothing.
+
+FREE SOFTWARE
+darktable is made by the darktable developers and released under the GNU General Public License, version 3 or later. The complete source code of this app is at https://github.com/TheOnlyRealAgentP/tabraw
+This app is independent of the darktable project.

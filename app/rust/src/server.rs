@@ -1,5 +1,6 @@
 //! The server itself: windows, input, and drawing what has changed.
 
+use crate::fingers::{Fingers, set_by_finger};
 use crate::draw::{Canvas, Rect, Source};
 use crate::text_input::{TextInputs, Wish};
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState, TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
@@ -8,13 +9,12 @@ use smithay::desktop::utils::send_frames_surface_tree;
 use smithay::desktop::{PopupKind, PopupManager, Window, WindowSurfaceType};
 use smithay::input::keyboard::{FilterResult, Keycode, XkbConfig};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorImageAttributes, CursorImageStatus, MotionEvent, PointerHandle};
-use smithay::input::touch::{DownEvent, MotionEvent as TouchMotion, TouchHandle, UpEvent};
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::channel::{self, Channel};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode as PollMode, PostAction, RegistrationToken};
+use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode as PollMode, PostAction};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use smithay::reexports::wayland_server::backend::{ClientData as WlClientData, ClientId, DisconnectReason};
@@ -29,6 +29,7 @@ use smithay::wayland::selection::data_device::{
     DataDeviceState, request_data_device_client_selection, set_data_device_focus, set_data_device_selection,
 };
 use smithay::wayland::selection::primary_selection::{PrimarySelectionState, set_primary_focus};
+use smithay::wayland::pointer_gestures::PointerGesturesState;
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellState, XdgToplevelSurfaceData,
 };
@@ -41,8 +42,8 @@ use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const BTN_RIGHT: u32 = 0x111;
-const LONG_PRESS: Duration = Duration::from_millis(500);
+pub(crate) const BTN_LEFT: u32 = 0x110;
+pub(crate) const BTN_RIGHT: u32 = 0x111;
 const BACKGROUND: u32 = 0xff20_2020;
 
 /// The program's pointer, for hosts that show one.
@@ -141,12 +142,6 @@ struct Drag {
     loc: Point<i32, Logical>,
 }
 
-struct Press {
-    slot: i32,
-    at: Point<f64, Logical>,
-    timer: RegistrationToken,
-}
-
 /// A surface as it was drawn last.
 struct Drawn {
     surface: WlSurface,
@@ -156,7 +151,7 @@ struct Drawn {
 
 pub struct State {
     display: DisplayHandle,
-    events: LoopHandle<'static, State>,
+    pub(crate) events: LoopHandle<'static, State>,
     signal: LoopSignal,
     host: Box<dyn Host>,
     pub(crate) compositor: CompositorState,
@@ -176,10 +171,7 @@ pub struct State {
     cursor: CursorImageStatus,
     tablet: TabletHandle,
     pen: Option<(TabletToolHandle, bool, bool)>,
-    press: Option<Press>,
-    /// Touches of a gesture that was taken away from the program.
-    ignored: Vec<i32>,
-    touches: Vec<(i32, Point<f64, Logical>)>,
+    pub(crate) fingers: Fingers,
     /// Last place of a finger, pen or pointer.
     at: Point<f64, Logical>,
     pixels: (i32, i32),
@@ -195,7 +187,7 @@ pub struct State {
     all_dirty: bool,
     frame_due: bool,
     last_frame: Instant,
-    frame_time: Duration,
+    pub(crate) frame_time: Duration,
     had_client: bool,
     /// Time of the last input, and when that was.
     clock: (u32, Instant),
@@ -239,7 +231,8 @@ fn run(
     let mut seat = seats.new_wl_seat(&dh, "tablet");
     seat.add_keyboard(XkbConfig::default(), 400, 30)?;
     seat.add_pointer();
-    seat.add_touch();
+    // Without a touch screen: see fingers.rs.
+    PointerGesturesState::new::<State>(&dh);
     let tablet = seat.tablet_seat().add_tablet::<State>(&dh, &TabletDescriptor { name: "S Pen".into(), usb_id: None, syspath: None });
 
     let mut state = State {
@@ -264,9 +257,7 @@ fn run(
         cursor: CursorImageStatus::default_named(),
         tablet,
         pen: None,
-        press: None,
-        ignored: Vec::new(),
-        touches: Vec::new(),
+        fingers: Fingers::default(),
         at: Point::default(),
         pixels: (config.width, config.height),
         scale: config.scale.max(1),
@@ -354,7 +345,7 @@ pub(crate) fn write_all(fd: OwnedFd, text: String) {
 
 impl State {
     /// The time on the clock that the input comes with: GTK compares the times of all events.
-    fn now(&self) -> u32 {
+    pub(crate) fn now(&self) -> u32 {
         self.clock.0.wrapping_add(self.clock.1.elapsed().as_millis() as u32)
     }
     fn screen(&self) -> Size<i32, Logical> {
@@ -363,11 +354,8 @@ impl State {
     fn point(&self, x: f64, y: f64) -> Point<f64, Logical> {
         (x / self.scale as f64, y / self.scale as f64 + self.shift as f64).into()
     }
-    fn pointer(&self) -> PointerHandle<State> {
+    pub(crate) fn pointer(&self) -> PointerHandle<State> {
         self.seat.get_pointer().unwrap()
-    }
-    fn touch(&self) -> TouchHandle<State> {
-        self.seat.get_touch().unwrap()
     }
     pub(crate) fn redraw(&mut self) {
         self.all_dirty = true;
@@ -443,7 +431,8 @@ impl State {
         let w = &mut self.windows[index];
         let g = w.window.geometry().size;
         if w.main {
-            w.loc = (0, 0).into();
+            // In the middle, for the splash window that comes first and stays small.
+            w.loc = ((screen.w - g.w).max(0) / 2, (screen.h - g.h).max(0) / 2).into();
             return;
         }
         let (min, _) = Self::limits(&w.surface);
@@ -572,7 +561,14 @@ impl State {
             w.fills = fill;
             return; // the first configuration decides
         }
-        if !w.main {
+        if fill && !w.main && surface.parent().is_none() {
+            // The program shows its main window first and asks for the whole screen afterwards. Full screen, so it leaves out its title bar.
+            self.windows.iter_mut().for_each(|w| w.main = &w.surface == surface);
+            surface.with_pending_state(|s| {
+                s.size = Some(screen);
+                s.states.set(xdg_toplevel::State::Fullscreen);
+            });
+        } else if !w.main {
             surface.with_pending_state(|s| {
                 if fill {
                     s.size = Some(screen);
@@ -671,8 +667,6 @@ impl State {
     pub(crate) fn start_drag(&mut self, surface: &ToplevelSurface, edges: Option<xdg_toplevel::ResizeEdge>) {
         let Some(w) = self.windows.iter().find(|w| &w.surface == surface && !w.main) else { return };
         self.drag = Some(Drag { surface: surface.clone(), edges, from: self.at, geometry: w.window.geometry(), loc: w.loc });
-        self.end_press();
-        self.take_touches();
         let pointer = self.pointer();
         pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), 0);
         let (location, serial, time) = (self.at, SERIAL_COUNTER.next_serial(), self.now());
@@ -765,34 +759,25 @@ impl State {
                 if v {
                     self.redraw();
                 } else {
-                    self.cancel_touches();
+                    self.fingers_gone();
                     self.release_keys();
                 }
             }
-            Input::TouchDown { id, x, y, time } => self.touch_down(id, self.point(x, y), time),
-            Input::TouchMove { id, x, y, time } => self.touch_move(id, self.point(x, y), time),
-            Input::TouchUp { id, time } => {
-                self.touches.retain(|t| t.0 != id);
-                self.end_press();
-                self.end_drag();
-                if let Some(i) = self.ignored.iter().position(|t| *t == id) {
-                    self.ignored.remove(i);
-                    return;
-                }
-                let serial = SERIAL_COUNTER.next_serial();
-                self.touch().up(self, &UpEvent { slot: slot(id), serial, time });
+            Input::TouchDown { id, x, y, time } => self.finger_down(id, self.point(x, y), time),
+            Input::TouchMove { id, x, y, time } => self.finger_moved(id, self.point(x, y), time),
+            Input::TouchUp { id, time } => self.finger_up(id, time),
+            Input::TouchFrame => {}
+            Input::TouchCancel => self.fingers_gone(),
+            Input::PointerMove { x, y, time } => {
+                set_by_finger(false);
+                self.pointer_move(self.point(x, y), time);
             }
-            Input::TouchFrame => self.touch().frame(self),
-            Input::TouchCancel => self.cancel_touches(),
-            Input::PointerMove { x, y, time } => self.pointer_move(self.point(x, y), time),
             Input::PointerButton { button, pressed, time } => {
-                if !pressed && self.end_drag() {
-                    // The program was told that the pointer had left: only the state is brought up to date.
-                    self.button(button, false, time);
-                    self.pointer_move(self.at, time);
-                    return;
+                if pressed {
+                    self.button(button, true, time);
+                } else {
+                    self.let_go(button, time);
                 }
-                self.button(button, pressed, time);
             }
             Input::PointerScroll { x, y, time } => {
                 let mut frame = AxisFrame::new(time).source(AxisSource::Wheel);
@@ -814,6 +799,7 @@ impl State {
                 }
             }
             Input::Pen { x, y, pressure, tilt, eraser, down, button, time } => {
+                set_by_finger(false);
                 self.pen(self.point(x, y), pressure, tilt, eraser, down, button, time)
             }
             Input::PenOut { time } => self.pen_out(time),
@@ -837,93 +823,7 @@ impl State {
         }
     }
 
-    fn touch_down(&mut self, id: i32, at: Point<f64, Logical>, time: u32) {
-        self.at = at;
-        self.touches.push((id, at));
-        if self.drag.is_some() || !self.ignored.is_empty() {
-            self.ignored.push(id);
-            return;
-        }
-        let under = self.under(at);
-        self.pressed_on(under.as_ref().map(|u| &u.0));
-        let serial = SERIAL_COUNTER.next_serial();
-        self.touch().down(self, under, &DownEvent { slot: slot(id), location: at, serial, time });
-        self.end_press();
-        if self.touches.len() == 1 {
-            let timer = self.events.insert_source(Timer::from_duration(LONG_PRESS), |_, _, state| {
-                state.long_press();
-                TimeoutAction::Drop
-            });
-            if let Ok(timer) = timer {
-                self.press = Some(Press { slot: id, at, timer });
-            }
-        }
-    }
-
-    fn touch_move(&mut self, id: i32, at: Point<f64, Logical>, time: u32) {
-        self.at = at;
-        if let Some(t) = self.touches.iter_mut().find(|t| t.0 == id) {
-            t.1 = at;
-        }
-        if self.drag.is_some() {
-            self.drag_to(at);
-            return;
-        }
-        if self.ignored.contains(&id) {
-            return;
-        }
-        if self.press.as_ref().is_some_and(|p| p.slot == id && ((p.at.x - at.x).abs() > 8.0 || (p.at.y - at.y).abs() > 8.0)) {
-            self.end_press();
-        }
-        let under = self.under(at);
-        self.touch().motion(self, under, &TouchMotion { slot: slot(id), location: at, time });
-        if self.drag_icon.is_some() {
-            self.redraw();
-        }
-    }
-
-    fn end_press(&mut self) {
-        if let Some(p) = self.press.take() {
-            self.events.remove(p.timer);
-        }
-    }
-
-    /// Holding a finger still is a click with the right button.
-    fn long_press(&mut self) {
-        let Some(p) = self.press.take() else { return };
-        if self.touch().is_grabbed() && self.drag_icon.is_some() {
-            return;
-        }
-        self.take_touches();
-        let time = self.now();
-        self.pointer_move(p.at, time);
-        self.button(BTN_RIGHT, true, time);
-        self.button(BTN_RIGHT, false, time);
-    }
-
-    /// The fingers on the screen now do something else than touch the program.
-    fn take_touches(&mut self) {
-        let time = self.now();
-        for (id, at) in self.touches.clone() {
-            if !self.ignored.contains(&id) {
-                // Smithay only sends a cancel to surfaces with news since the last frame.
-                let under = self.under(at);
-                self.touch().motion(self, under, &TouchMotion { slot: slot(id), location: at, time });
-                self.ignored.push(id);
-            }
-        }
-        self.touch().cancel(self);
-    }
-
-    fn cancel_touches(&mut self) {
-        self.end_press();
-        self.end_drag();
-        self.take_touches();
-        self.touches.clear();
-        self.ignored.clear();
-    }
-
-    fn pointer_move(&mut self, at: Point<f64, Logical>, time: u32) {
+    pub(crate) fn pointer_move(&mut self, at: Point<f64, Logical>, time: u32) {
         self.at = at;
         if self.drag.is_some() {
             self.drag_to(at);
@@ -938,7 +838,16 @@ impl State {
         }
     }
 
-    fn button(&mut self, button: u32, pressed: bool, time: u32) {
+    pub(crate) fn let_go(&mut self, button: u32, time: u32) {
+        let dragged = self.end_drag();
+        self.button(button, false, time);
+        if dragged {
+            // The program was told that the pointer had left: only the state was brought up to date.
+            self.pointer_move(self.at, time);
+        }
+    }
+
+    pub(crate) fn button(&mut self, button: u32, pressed: bool, time: u32) {
         let pointer = self.pointer();
         if pressed {
             let under = self.under(self.at);
@@ -1271,10 +1180,6 @@ impl ToolId for TabletToolHandle {
     fn to_owned_id(&self) -> String {
         format!("{:?}", self)
     }
-}
-
-fn slot(id: i32) -> smithay::backend::input::TouchSlot {
-    Some(id as u32).into()
 }
 
 fn with_source(surface: &WlSurface, f: impl FnOnce(&Source)) {
