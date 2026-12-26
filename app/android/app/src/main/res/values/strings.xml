@@ -8,12 +8,14 @@
     <string name="setup_retry">Try again</string>
     <string name="setup_close">Close</string>
     <string name="files_title">Edit photos where they are?</string>
-    <string name="files_reason">Your photos stay in their folders, and your edits are saved next to them. For that, the app needs access to your files. Nothing is uploaded.\n\nWithout it, you can only use photos in the app\'s own folder. You can change this later in Android\'s settings for this app.</string>
+    <string name="files_reason">Your photos stay in their folders, and your edits are saved next to them. For that, the app needs access to your files. Nothing is uploaded.\n\nWithout it, photos you choose are copied into the folder Documents/TabRaw first. You can change this later in Android\'s settings for this app.</string>
     <string name="files_allow">Open settings</string>
     <string name="files_later">Not now</string>
     <string name="failed_title">TabRaw could not start</string>
     <string name="failed">Please try again. If it keeps happening, report it with this text: %1$s</string>
     <string name="not_opened">That picture could not be opened</string>
+    <string name="some_not_opened">Some pictures could not be opened</string>
+    <string name="opening">Getting the photos ready…</string>
     <string name="keys">Keys</string>
     <string name="keyboard">Keyboard</string>
 </resources>

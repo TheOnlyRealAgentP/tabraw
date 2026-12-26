@@ -52,7 +52,25 @@ library, it returns 75, and a small activity in a process of its own starts it.
 ## 2. Drawing only what changed
 
 GTK says which part of a window is new. The server copies only that part to the screen, on the processor: a slider moves
-a few thousand pixels, not all five million. darktable makes its pictures on the processor as well.
+a few thousand pixels, not all five million.
+
+### The graphics chip
+
+darktable can develop photos with OpenCL, which ARM's drivers have. Each module was run on the same photo with and
+without it, and the pictures compared. The ones that failed, differed or were slower stay on the processor:
+
+```c
+// darktable: src/common/opencl.c
+#define DT_OPENCL_ANDROID_AVOID "bilat,filmicrgb,hazeremoval,highpass,nlmeans,soften"
+```
+
+ARM's compiler can't index a vector with a variable, so one of darktable's programs is written out by component.
+Drivers differ from tablet to tablet, and one that crashes takes the app with it. So OpenCL only starts by itself on the
+chips it was tested on, and after three starts that never finished it is left alone until the next version:
+
+```c
+static gboolean _opencl_android_guard_begin(void)
+```
 
 ## 3. Leaving the app
 
@@ -66,12 +84,24 @@ G_MODULE_EXPORT void dt_android_background(void)
 
 Settings are written to a new file that replaces the old one, so an end in the middle can't leave half a file.
 
-## 4. Libraries
+## 4. Photos without access to all files
+
+Without that permission the app can't look into folders. The import window then opens Android's picker, and the chosen
+photos are copied to `Documents/TabRaw`, on a thread of their own so that the app keeps answering:
+
+```java
+// app/android: MainActivity.java
+Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+```
+
+An `.xmp` file next to a photo comes along if it was chosen too. One photo opens in the darkroom, several become a film roll.
+
+## 5. Libraries
 
 `deps/vcpkg.json` lists them, `deps/ports` has the ones that needed a change for Android, each as small as possible.
 Android loads libraries only from one folder, so darktable's 160 plug-ins get flat names, and a list says which is which.
 
-## 5. Tests
+## 6. Tests
 
 ```bash
 scripts/turn.sh server                      # build what changed and start it on the emulator

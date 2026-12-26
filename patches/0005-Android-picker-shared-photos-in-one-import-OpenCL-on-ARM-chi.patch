@@ -1,0 +1,356 @@
+Android: picker, shared photos in one import, OpenCL on ARM chips, preset crash
+
+
+diff --git a/data/darktableconfig.xml.in b/data/darktableconfig.xml.in
+index 84e069f0ec3910a90799cecc43b17e34e3208111..72c97be74d468a90822026e49dd90156f9d5eb0e 100644
+--- a/data/darktableconfig.xml.in
++++ b/data/darktableconfig.xml.in
+@@ -631,6 +631,13 @@
+     <shortdescription>Microsoft OpenCLOn12</shortdescription>
+     <longdescription>Microsoft OpenCLOn12, only use this if the vendor provided driver does not work or there is none provided.</longdescription>
+   </dtconfig>
++  <dtconfig prefs="processing" section="platform" restart="true">
++    <name>clplatform_armplatform</name>
++    <type>bool</type>
++    <default>true</default>
++    <shortdescription>ARM Mali and Immortalis</shortdescription>
++    <longdescription>if set, detected platform will be used</longdescription>
++  </dtconfig>
+   <dtconfig prefs="processing" section="platform" restart="true">
+     <name>clplatform_other</name>
+     <type>bool</type>
+diff --git a/data/kernels/basic.cl b/data/kernels/basic.cl
+index 3c4df4d1620dc62a45dbb10b940235442b31ef42..1b80fdbb1656193c3f4fbef5313a079b677e8605 100644
+--- a/data/kernels/basic.cl
++++ b/data/kernels/basic.cl
+@@ -1750,15 +1750,16 @@ colorin_rgb (read_only image2d_t in, write_only image2d_t out, const int width,
+   }
+ 
+   // the first matrix maps directly to working RGB, or to the clipping gamut
+-  float4 linear = (float4)(0.0f);
+-  for(int j = 0; j < 3; j++)
+-    for(int i = 0; i < 3; i++) linear[j] += cmat[3*j+i] * cam[i];
++  // (written out, as ARM's compiler has no vectors with an index)
++  float4 linear = (float4)(cmat[0] * cam[0] + cmat[1] * cam[1] + cmat[2] * cam[2],
++                           cmat[3] * cam[0] + cmat[4] * cam[1] + cmat[5] * cam[2],
++                           cmat[6] * cam[0] + cmat[7] * cam[1] + cmat[8] * cam[2], 0.0f);
+   if(clipping)
+   {
+-    float4 clipped = clip4(linear);
+-    linear = (float4)(0.0f);
+-    for(int j = 0; j < 3; j++)
+-      for(int i = 0; i < 3; i++) linear[j] += lmat[3*j+i] * clipped[i];
++    const float4 clipped = clip4(linear);
++    linear = (float4)(lmat[0] * clipped.x + lmat[1] * clipped.y + lmat[2] * clipped.z,
++                      lmat[3] * clipped.x + lmat[4] * clipped.y + lmat[5] * clipped.z,
++                      lmat[6] * clipped.x + lmat[7] * clipped.y + lmat[8] * clipped.z, 0.0f);
+   }
+   pixel = linear;
+   if(use_hsm)
+diff --git a/src/common/android.h b/src/common/android.h
+index ce73704ded7270730a996aaf049120d6dbb3c4e1..4c37831df642bb33cb53fbe36e62c55e4d0a3de4 100644
+--- a/src/common/android.h
++++ b/src/common/android.h
+@@ -51,6 +51,23 @@ static inline void dt_android_saved(const char *path)
+   if(saved && g_str_has_prefix(path, "/storage/")) saved(path);
+ }
+ 
++// Where the photos are: a line with name, tab and path for the tablet itself and
++// for each memory card. NULL if the user has not let the app see all files.
++static inline const char *dt_android_storage(void)
++{
++  const char *(*storage)(void) = dt_android_host("tabraw_storage");
++  return storage ? storage() : NULL;
++}
++
++// Android's own window for choosing files. It reaches every drive and the
++// cloud, with or without access to all files. The photos arrive through
++// dt_android_open().
++static inline void dt_android_pick(void)
++{
++  void (*pick)(void) = dt_android_host("tabraw_pick");
++  if(pick) pick();
++}
++
+ // The screen stays on while there is work to wait for: Android stops an app
+ // that is out of sight.
+ static inline void dt_android_busy(const gboolean busy)
+diff --git a/src/common/darktable.c b/src/common/darktable.c
+index 1868e46069c1cdc751fff16ed2e75b0a2452eb2a..168a9b10e86cea63033acf4883e43d28b893696c 100644
+--- a/src/common/darktable.c
++++ b/src/common/darktable.c
+@@ -3406,6 +3406,35 @@ static gboolean _android_background(gpointer user_data)
+   return G_SOURCE_REMOVE;
+ }
+ 
++static gboolean _android_open(gpointer user_data)
++{
++  // not in the middle of the start, nor behind a dialog that waits for an answer
++  if(!g_atomic_int_get(&darktable.gui_running) || gtk_grab_get_current())
++    return G_SOURCE_CONTINUE;
++
++  char **paths = user_data;
++  const int count = g_strv_length(paths) - 1; // the first is where a program has its name
++  if(count == 1 && !g_file_test(paths[1], G_FILE_TEST_IS_DIR))
++    dt_load_from_string(paths[1], TRUE, NULL);
++  else if(count > 0)
++  {
++    dt_view_filtering_reset(darktable.view_manager, TRUE);
++    _switch_to_new_filmroll(paths[1]);
++    dt_control_add_job(DT_JOB_QUEUE_USER_BG, dt_pathlist_import_create(count + 1, paths));
++  }
++  g_strfreev(paths);
++  return G_SOURCE_REMOVE;
++}
++
++/** Another app sent photos, or the user chose some. From any thread. */
++G_MODULE_EXPORT void dt_android_open(const char *const *paths, const int count)
++{
++  char **list = g_new0(char *, count + 2);
++  list[0] = g_strdup("darktable");
++  for(int i = 0; i < count; i++) list[i + 1] = g_strdup(paths[i]);
++  g_timeout_add(50, _android_open, list);
++}
++
+ /** The user went to another app. Android may end this one from now on
+  *  without a word, so everything is written to disk. */
+ G_MODULE_EXPORT void dt_android_background(void)
+diff --git a/src/common/opencl.c b/src/common/opencl.c
+index bced282828050dce7227450901b6831d9db6e39a..ff91bcae1b373f1924a1dc3ace71ea35afaf3ff8 100644
+--- a/src/common/opencl.c
++++ b/src/common/opencl.c
+@@ -404,6 +404,61 @@ static void _opencl_write_device_config(const int devid)
+ #endif
+ }
+ 
++#ifdef __ANDROID__
++#define DT_OPENCL_ANDROID_AVOID "bilat,filmicrgb,hazeremoval,highpass,nlmeans,soften"
++#define DT_OPENCL_ANDROID_TRIES 3
++
++// Phones and tablets have many different graphics drivers. Only the family that
++// all modules were compared on is used by itself, others can be switched on in
++// the preferences.
++static gboolean _opencl_android_untested(const char *device_name)
++{
++  return strstr(device_name, "Immortalis") == NULL;
++}
++
++/* A driver that crashes takes the whole app with it, on every start. So the
++   number of starts that never got to the end of dt_opencl_init() is kept in a
++   file, and after some of them OpenCL is left alone until the next version of
++   the app. Returns FALSE if it should be left alone. */
++static gchar *_opencl_android_guard_file(void)
++{
++  char dir[PATH_MAX] = { 0 };
++  dt_loc_get_user_config_dir(dir, sizeof(dir));
++  return g_build_filename(dir, "opencl_starting", NULL);
++}
++
++static gboolean _opencl_android_guard_begin(void)
++{
++  gchar *file = _opencl_android_guard_file();
++  gchar *text = NULL;
++  int tries = 0;
++  if(g_file_get_contents(file, &text, NULL, NULL))
++  {
++    gchar **part = g_strsplit(g_strstrip(text), " ", 2);
++    if(part[0] && part[1] && !strcmp(part[0], darktable_package_version))
++      tries = atoi(part[1]);
++    g_strfreev(part);
++    g_free(text);
++  }
++  const gboolean go = tries < DT_OPENCL_ANDROID_TRIES;
++  if(go)
++  {
++    text = g_strdup_printf("%s %d", darktable_package_version, tries + 1);
++    g_file_set_contents(file, text, -1, NULL);
++    g_free(text);
++  }
++  g_free(file);
++  return go;
++}
++
++static void _opencl_android_guard_end(void)
++{
++  gchar *file = _opencl_android_guard_file();
++  g_unlink(file);
++  g_free(file);
++}
++#endif
++
+ static gboolean _opencl_read_device_config(const int devid)
+ {
+   if(devid <= DT_DEVICE_CPU) return FALSE;
+@@ -449,6 +504,12 @@ static gboolean _opencl_read_device_config(const int devid)
+   // Read the per-device list of modules to be avoided for OpenCL
+   g_snprintf(key, sizeof(key), "%s%s_nocl", DT_CLDEVICE_HEAD, cl->dev[devid].cname);
+   cldid->avoid = dt_conf_key_not_empty(key) ? dt_conf_get_string(key) : NULL;
++#ifdef __ANDROID__
++  // Compared on a Mali-G925: bilat and filmicrgb run out of resources, highpass
++  // and soften differ from the processor, hazeremoval and nlmeans are slower.
++  if(!existing_device && !cldid->avoid)
++    cldid->avoid = g_strdup(DT_OPENCL_ANDROID_AVOID);
++#endif
+ 
+   // Take care of headroom
+   g_snprintf(key, sizeof(key), "%s%s_id%i", DT_CLDEVICE_HEAD, cldid->cname, cldid->driver_id);
+@@ -877,7 +938,11 @@ static gboolean _opencl_device_init(dt_opencl_t *cl,
+     goto end;
+   }
+ 
+-  const gboolean is_blacklisted = _opencl_check_driver_blacklist(deviceversion);
++  const gboolean is_blacklisted = _opencl_check_driver_blacklist(deviceversion)
++#ifdef __ANDROID__
++    || _opencl_android_untested(device_name)
++#endif
++    ;
+ 
+   // disable device for now if this is the first time detected and blacklisted too.
+   if(newdevice && is_blacklisted)
+@@ -1289,6 +1354,9 @@ void dt_opencl_init(dt_opencl_t *cl,
+   // we might want to show an opencl error
+   char *logerror = NULL;
+   const gboolean opencl_requested = dt_conf_get_bool("opencl");
++#ifdef __ANDROID__
++  gboolean guarded = !exclude_opencl;
++#endif
+ 
+   cl->crc = 5781;
+   cl->dlocl = NULL;
+@@ -1312,6 +1380,17 @@ void dt_opencl_init(dt_opencl_t *cl,
+     goto finally;
+   }
+ 
++#ifdef __ANDROID__
++  if(!_opencl_android_guard_begin())
++  {
++    dt_print_nts(DT_DEBUG_OPENCL,
++             "[opencl_init] left alone, the driver stopped the last %d starts\n",
++             DT_OPENCL_ANDROID_TRIES);
++    guarded = FALSE;
++    goto finally;
++  }
++#endif
++
+   if(!opencl_requested)
+     dt_print_nts(DT_DEBUG_OPENCL,
+              "[opencl_init] opencl disabled via darktable preferences\n");
+@@ -1720,6 +1799,9 @@ finally:
+   free(platform_key);
+ 
+   dt_opencl_update_settings();
++#ifdef __ANDROID__
++  if(guarded) _opencl_android_guard_end();
++#endif
+ }
+ 
+ void dt_opencl_cleanup(dt_opencl_t *cl)
+diff --git a/src/common/utility.c b/src/common/utility.c
+index 68829bcec4f685435fb0db1a35e7c1788b8cc6be..9c1bed258ed2012889f9f40832cb6de4348cb13a 100644
+--- a/src/common/utility.c
++++ b/src/common/utility.c
+@@ -67,6 +67,9 @@ const char *dt_util_localize_string(const char *s)
+ gchar *dt_util_localize_segmented_name(const char *s,
+                                        const gboolean with_space)
+ {
++  // modules without presets have no name to show
++  if(!s) return g_strdup("");
++
+   const char *sep = with_space ? " | " : "|";
+ 
+   const gboolean is_builtin = g_str_has_prefix(s, BUILTIN_PREFIX);
+diff --git a/src/libs/import.c b/src/libs/import.c
+index 7d4b1d334c8016d6f5e99525d9c3dc2cc53e53d5..bd8f1ece12e8597c2877d350f12115055b6a6f60 100644
+--- a/src/libs/import.c
++++ b/src/libs/import.c
+@@ -16,6 +16,7 @@
+     along with darktable.  If not, see <http://www.gnu.org/licenses/>.
+ */
+ 
++#include "common/android.h"
+ #include "common/collection.h"
+ #include "common/darktable.h"
+ #include "common/file_location.h"
+@@ -1153,6 +1154,14 @@ static void _get_folders_list(GtkTreeStore *store,
+   if(!parent)
+   {
+     gchar *basename = g_path_get_basename(folder);
++#ifdef __ANDROID__
++    // the tablet's own storage is a folder called "0"
++    if(!strcmp(basename, "0") && dt_android_storage())
++    {
++      g_free(basename);
++      basename = g_strndup(dt_android_storage(), strcspn(dt_android_storage(), "\t"));
++    }
++#endif
+     gtk_tree_store_insert_with_values(store, &parent2, NULL, -1,
+                                       DT_FOLDER_NAME, basename,
+                                       DT_FOLDER_PATH, folder,
+@@ -1568,6 +1577,22 @@ static void _update_places_list(dt_lib_module_t* self)
+   char *last_place = dt_conf_get_string("ui_last/import_last_place");
+   char *current_place = NULL;
+ 
++#ifdef __ANDROID__
++  // the tablet and its memory cards; the home folder has nothing for people
++  char **storage = g_strsplit(dt_android_storage() ? dt_android_storage() : "", "\n", -1);
++  for(char **line = storage; *line; line++)
++  {
++    char *path = strchr(*line, '\t');
++    if(!path) continue;
++    *path++ = '\0';
++    gtk_list_store_insert_with_values(d->placesModel, &iter, -1,
++                                      DT_PLACES_NAME, *line, DT_PLACES_PATH, path,
++                                      DT_PLACES_TYPE, DT_TYPE_MOUNT, -1);
++    if(!g_strcmp0(path, last_place))
++      gtk_tree_selection_select_iter(d->placesSelection, &iter);
++  }
++  g_strfreev(storage);
++#else
+   if(dt_conf_get_bool("ui_last/import_dialog_show_home"))
+   {
+     gchar *homedir = dt_loc_get_home_dir(NULL);
+@@ -1582,6 +1607,7 @@ static void _update_places_list(dt_lib_module_t* self)
+       current_iter = iter;
+     }
+   }
++#endif
+ 
+   if(dt_conf_get_bool("ui_last/import_dialog_show_pictures")
+      && g_get_user_special_dir(G_USER_DIRECTORY_PICTURES))
+@@ -2318,8 +2344,23 @@ static void _import_from_dialog_free(dt_lib_module_t* self)
+   gtk_widget_destroy(d->from.dialog);
+ }
+ 
++#ifdef __ANDROID__
++static void _lib_import_pick_callback(GtkWidget *widget, dt_lib_module_t *self)
++{
++  dt_android_pick();
++}
++#endif
++
+ static void _lib_import_from_callback(GtkWidget *widget, dt_lib_module_t* self)
+ {
++#ifdef __ANDROID__
++  // the dialog below would be empty
++  if(!dt_android_storage())
++  {
++    dt_android_pick();
++    return;
++  }
++#endif
+   dt_lib_import_t *d = self->data;
+   d->import_case = (widget == GTK_WIDGET(d->import_inplace))
+     ? DT_IMPORT_INPLACE : DT_IMPORT_COPY;
+@@ -2415,6 +2456,12 @@ void gui_init(dt_lib_module_t *self)
+   gtk_widget_set_receives_default(widget, TRUE);
+ 
+   self->widget = dt_gui_vbox(dt_gui_hbox(d->import_inplace, widget));
++#ifdef __ANDROID__
++  dt_gui_box_add(self->widget,
++                 dt_action_button_new(self, N_("choose photos..."),
++                                      _lib_import_pick_callback, self,
++                                      _("from any folder, drive or cloud that Android can open"), 0, 0));
++#endif
+   
+ #ifdef HAVE_GPHOTO2
+   /* add devices container for cameras */

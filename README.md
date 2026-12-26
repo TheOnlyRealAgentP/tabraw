@@ -8,7 +8,9 @@ commit in [versions.env](versions.env), and everything changed for Android is in
 
 ![A raw photo in the darkroom](docs/images/darkroom.jpg)
 
-*The darkroom on an emulated 11-inch tablet. All pictures are real screenshots.*
+*The darkroom on a Galaxy Tab S11 Ultra. All pictures are real screenshots.*
+
+![Twelve raw photos with ratings](docs/images/light-table.jpg)
 
 ## What is in it
 
@@ -24,12 +26,14 @@ Added for tablets:
 | Two fingers | Zoom and move the photo |
 | S Pen | Pressure and tilt for masks |
 | Keyboard, mouse, trackpad | All of darktable's shortcuts; smooth scrolling and pinch |
+| No keyboard | A small button with Ctrl, Shift, Alt, Esc and Tab; drag it where it isn't in the way |
 | Panels and lists | Wider, with rows a finger can hit. Toolbars that don't fit can be swiped |
+| Graphics chip | Does most of the work on tablets with an Immortalis chip, such as the Galaxy Tab S11 Ultra. Others can switch it on in the preferences |
+| Adding photos | From Android's own picker, or whole folders when the app may see all files |
 | Share | Photos come in from other apps, and exports go out to them. The gallery sees exports at once |
 | Leaving the app | Edits and settings are saved first, because Android can end an app that is out of sight |
 
 Not in it: cameras connected by USB, printing, HEIF export (opening HEIF works), compressed look-up tables (they need G'MIC), and MIDI controllers.
-Processing on the graphics chip is there but switched off, as it isn't tested on real tablets yet.
 Keep the app on the screen during a long export; it keeps the screen on by itself.
 
 ## Install it

@@ -1,0 +1,59 @@
+Android: a tap on an empty part of the time line filters nothing
+
+
+diff --git a/src/libs/tools/timeline.c b/src/libs/tools/timeline.c
+index b1c03536c4a7ec0f8d8a54e1d3005db3a9883ade..9d76d0d2d45350fcad92209fa09ee46496d59729 100644
+--- a/src/libs/tools/timeline.c
++++ b/src/libs/tools/timeline.c
+@@ -1133,6 +1133,35 @@ static void _lib_timeline_button_press_callback(GtkGestureSingle *gesture,
+   }
+ }
+ 
++#ifdef __ANDROID__
++// A hand that touches the strip by mistake would hide every photo.
++static gboolean _range_is_empty(dt_lib_timeline_t *strip)
++{
++  // a tap behind the last photo means no photo
++  if(fabs((double)(strip->start_x - strip->stop_x)) < 3.0
++     && _time_compare(strip->start_t, strip->time_maxi) == 0
++     && _time_compare(strip->stop_t, strip->time_maxi) == 0)
++    return TRUE;
++
++  dt_datetime_t *from = &strip->start_t, *to = &strip->stop_t;
++  if(strip->start_x > strip->stop_x)
++  {
++    from = &strip->stop_t;
++    to = &strip->start_t;
++  }
++  sqlite3_stmt *stmt;
++  gboolean empty = TRUE;
++  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
++                              "SELECT 1 FROM main.images WHERE datetime_taken > 1 AND datetime_taken BETWEEN ?1 AND ?2 LIMIT 1",
++                              -1, &stmt, NULL);
++  DT_DEBUG_SQLITE3_BIND_INT64(stmt, 1, dt_datetime_numbers_to_gtimespan(from));
++  DT_DEBUG_SQLITE3_BIND_INT64(stmt, 2, dt_datetime_numbers_to_gtimespan(to) + G_TIME_SPAN_MINUTE);
++  if(sqlite3_step(stmt) == SQLITE_ROW) empty = FALSE;
++  sqlite3_finalize(stmt);
++  return empty;
++}
++#endif
++
+ static void _lib_timeline_button_release_callback(GtkGestureSingle *gesture,
+                                                      gint n_press,
+                                                      gdouble x,
+@@ -1166,6 +1195,15 @@ static void _lib_timeline_button_release_callback(GtkGestureSingle *gesture,
+     }
+     strip->selecting = FALSE;
+ 
++#ifdef __ANDROID__
++    if(_range_is_empty(strip))
++    {
++      strip->has_selection = FALSE;
++      gtk_widget_queue_draw(strip->timeline);
++      return;
++    }
++#endif
++
+     const GdkModifierType state =
+       dt_gui_get_current_event_state(GTK_EVENT_CONTROLLER(gesture));
+     if(!strip->move_edge && dt_modifier_is(state, GDK_SHIFT_MASK))

@@ -23,6 +23,14 @@ vcpkg_extract_source_archive(SOURCE_PATH
         avoid-multiple-definition.diff
 )
 
+# The - and + of a number field don't open the on-screen keyboard. Only its number does.
+vcpkg_replace_string("${SOURCE_PATH}/gtk/gtkspinbutton.c"
+    "          if (!gtk_widget_has_focus (widget))\n            gtk_widget_grab_focus (widget);\n          priv->button = event->button;"
+    "          GtkWidget *top = gtk_widget_get_toplevel (widget);\n          if (!gtk_widget_has_focus (widget) && GTK_IS_WINDOW (top))\n            gtk_window_set_focus (GTK_WINDOW (top), NULL);\n          priv->button = event->button;")
+vcpkg_replace_string("${SOURCE_PATH}/gtk/gtkspinbutton.c"
+    "    gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_DENIED);\n\n  gtk_gesture_set_state"
+    "    {\n      gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_DENIED);\n      return;\n    }\n\n  gtk_gesture_set_state")
+
 # Android has memfd_create in the kernel, but no shm_open.
 vcpkg_replace_string("${SOURCE_PATH}/gdk/wayland/gdkdisplay-wayland.c"
     "          ret = shm_open (SHM_ANON, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);\n#else"

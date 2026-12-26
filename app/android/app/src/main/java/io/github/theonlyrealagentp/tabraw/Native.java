@@ -17,6 +17,7 @@ final class Native {
         void share(String[] paths);
         void saved(String path);
         void busy(boolean busy);
+        void pick();
     }
 
     static volatile Listener listener;
@@ -26,8 +27,10 @@ final class Native {
     static native boolean startServer(String socket, int width, int height, int scale, int mmX, int mmY, int refreshMhz);
     /** Runs the program until it ends. */
     static native int run(String library, String[] args);
-    /** Opens a picture or a folder in the running program. */
-    static native void open(String path);
+    /** Opens pictures or a folder in the program, which does it when it is ready. False while the program is still being loaded. */
+    static native boolean open(String[] paths);
+    /** Where photos are, a line with name, tab and path each; empty without access to all files. */
+    static native void storage(String places);
     static native void setSurface(Surface surface);
     static native void resize(int width, int height, int scale, int refreshMhz);
     static native void touch(int what, int id, float x, float y, long time);
@@ -95,6 +98,12 @@ final class Native {
     private static void onBusy(boolean busy) {
         Listener l = listener;
         if (l != null) l.busy(busy);
+    }
+
+    @SuppressWarnings("unused")
+    private static void onPick() {
+        Listener l = listener;
+        if (l != null) l.pick();
     }
 
     private Native() {}

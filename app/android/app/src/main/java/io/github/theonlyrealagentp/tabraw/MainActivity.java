@@ -12,6 +12,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.system.Os;
@@ -34,6 +37,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** The one window: starts the display server and the program in it, and keeps both when Android rebuilds this activity. */
 public class MainActivity extends Activity implements Native.Listener {
@@ -44,7 +49,7 @@ public class MainActivity extends Activity implements Native.Listener {
     private KeyBar keys;
     private ClipboardManager clipboard;
     /** What darktable's main() returns when it wants to be started again. */
-    private static final int RESTART = 75;
+    private static final int RESTART = 75, PICK = 2;
     private long clipSeen;
     private String clipOwn = "";
 
@@ -80,6 +85,7 @@ public class MainActivity extends Activity implements Native.Listener {
         screen.requestFocus();
         clipboard.addPrimaryClipChangedListener(this::readClipboard);
         if (started && state == null) openFrom(getIntent());
+        restored = state != null;
     }
 
     @Override
@@ -89,8 +95,25 @@ public class MainActivity extends Activity implements Native.Listener {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // The user may have been in the settings, or put in a memory card.
+        StringBuilder places = new StringBuilder();
+        if (Environment.isExternalStorageManager()) {
+            for (StorageVolume v : getSystemService(StorageManager.class).getStorageVolumes()) {
+                File at = v.getDirectory();
+                if (at == null || !Environment.MEDIA_MOUNTED.equals(v.getState()) && !Environment.MEDIA_MOUNTED_READ_ONLY.equals(v.getState())) continue;
+                String name = v.getDescription(this);
+                places.append((name == null ? at.getName() : name).replaceAll("\\s+", " ")).append('\t').append(at.getPath()).append('\n');
+            }
+        }
+        Native.storage(places.toString());
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        restored = false;
         openFrom(intent);
     }
 
@@ -183,6 +206,7 @@ public class MainActivity extends Activity implements Native.Listener {
             MainActivity now = (MainActivity) Native.listener;
             if (now != null) now.runOnUiThread(() -> now.failed("code " + result));
         }, "darktable", 64L << 20).start();
+        openFrom(getIntent());
     }
 
     /** Without the cleaning up that Android's own threads would trip over. */
@@ -240,9 +264,13 @@ public class MainActivity extends Activity implements Native.Listener {
         write(new File(gtk, "settings.ini"), "[Settings]\ngtk-icon-theme-name=Adwaita\ngtk-cursor-theme-name=Adwaita\ngtk-font-name=Roboto 10\ngtk-xft-dpi=" + dpi * 1024
             + "\ngtk-xft-antialias=1\ngtk-xft-hinting=0\ngtk-enable-animations=1\ngtk-application-prefer-dark-theme=1\n");
         File settings = new File(folder(new File(config, "darktable")), "darktablerc");
-        // The graphics chip is off until it is known to give the same pictures; Preferences > Processing turns it on.
+        // darktable itself decides if this tablet's graphics chip is one to trust (common/opencl.c).
         // A finger hovers over nothing, so stars and labels go to the selected photos; two fingers on a trackpad move a panel, not a slider.
-        if (!settings.isFile()) write(settings, "opencl=FALSE\nmin_center_width=420\nplugins/lighttable/act_on=FALSE\ndarkroom/ui/sidebar_scroll_default=TRUE\n");
+        if (!settings.isFile()) write(settings, "opencl=TRUE\nmin_center_width=420\nplugins/lighttable/act_on=FALSE\ndarkroom/ui/sidebar_scroll_default=TRUE\n"
+            // Stars and labels stay visible: nothing hovers.
+            + "plugins/lighttable/overlays/1/1=3\nplugins/lighttable/overlays/1/2=3\nplugins/lighttable/overlays/3/1=3\nplugins/lighttable/overlays/3/2=3\n"
+            // More room for photos: the time line at the bottom opens with its arrow. The way to add photos is open from the start.
+            + "lighttable/ui/1/bottom_visible=FALSE\nplugins/lighttable/import/expanded=TRUE\n");
 
         Locale locale = getResources().getConfiguration().getLocales().get(0);
         String[][] env = {
@@ -322,8 +350,7 @@ public class MainActivity extends Activity implements Native.Listener {
 
     private String folderFor(String kind) {
         if (Environment.isExternalStorageManager()) return Environment.getExternalStoragePublicDirectory(kind).getPath();
-        File own = getExternalFilesDir(kind);
-        return (own == null ? new File(home(), kind) : own).getPath();
+        return library().getPath();
     }
 
     /** The certificates Android trusts, for map tiles and web albums. */
@@ -344,22 +371,29 @@ public class MainActivity extends Activity implements Native.Listener {
         List<String> a = new ArrayList<>(List.of("darktable",
             "--datadir", new File(run, "share/darktable").getPath(), "--moduledir", new File(run, "lib/darktable").getPath(), "--localedir", new File(run, "share/locale").getPath(),
             "--configdir", new File(home, ".config/darktable").getPath(), "--cachedir", new File(home, ".cache/darktable").getPath(), "--tmpdir", new File(getCacheDir(), "tmp").getPath()));
-        a.addAll(files(getIntent()));
+        // Test builds only: more arguments, one per line, such as "-d" and "opencl".
+        File more = new File(home, "arguments");
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 && more.isFile()) {
+            try {
+                a.addAll(Files.readAllLines(more.toPath()));
+            } catch (IOException e) {
+                Log.w(TAG, "No more arguments", e);
+            }
+        }
         return a;
     }
 
     // Pictures from other apps
 
-    private void openFrom(Intent intent) {
-        List<String> files = files(intent);
-        for (String f : files) Native.open(f);
-    }
+    private static final ExecutorService copying = Executors.newSingleThreadExecutor();
+    /** Android ended the app and brings it back: what it was opened with may be out of reach by now, which is no news. */
+    private boolean restored = false;
 
     @SuppressWarnings("deprecation")
-    private List<String> files(Intent intent) {
+    private void openFrom(Intent intent) {
         List<Uri> uris = new ArrayList<>();
         try {
-            if (intent == null || intent.getAction() == null) return List.of();
+            if (intent == null || intent.getAction() == null) return;
             switch (intent.getAction()) {
                 case Intent.ACTION_VIEW: case Intent.ACTION_EDIT:
                     if (intent.getData() != null) uris.add(intent.getData());
@@ -378,16 +412,74 @@ public class MainActivity extends Activity implements Native.Listener {
         } catch (RuntimeException e) {
             Log.w(TAG, "Unreadable request from another app", e);
         }
-        List<String> files = new ArrayList<>();
-        for (Uri uri : uris) {
-            try {
-                files.add(fileFor(uri));
-            } catch (Exception e) {
-                Log.w(TAG, "Could not open " + uri, e);
-                android.widget.Toast.makeText(this, R.string.not_opened, android.widget.Toast.LENGTH_LONG).show();
+        open(uris, restored);
+    }
+
+    /** Copies what can't be used in place, away from the main thread: a card full of raw photos takes a while. */
+    private void open(List<Uri> uris, boolean quiet) {
+        if (uris.isEmpty()) return;
+        if (uris.size() > 3) say(R.string.opening);
+        busy(true);
+        copying.execute(() -> {
+            List<String> files = new ArrayList<>();
+            int missing = 0;
+            for (Uri uri : uris) {
+                try {
+                    if (uri == null) continue;
+                    String file = fileFor(uri);
+                    // Edits made elsewhere come along by lying next to their photo.
+                    if (!file.toLowerCase(Locale.ROOT).endsWith(".xmp")) files.add(file);
+                } catch (Exception e) {
+                    Log.w(TAG, "Could not open " + uri, e);
+                    missing++;
+                }
             }
-        }
-        return files;
+            busy(false);
+            if (missing > 0 && !quiet) say(uris.size() == 1 ? R.string.not_opened : R.string.some_not_opened);
+            if (files.isEmpty()) return;
+            String[] list = files.toArray(new String[0]);
+            for (int i = 0; i < 600 && !Native.open(list); i++) android.os.SystemClock.sleep(100);
+        });
+    }
+
+    private void say(int text) {
+        runOnUiThread(() -> android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show());
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void pick() {
+        // Several drives and clouds don't know raw photos and call them just bytes.
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"image/*", "application/octet-stream", "application/rdf+xml", "text/xml", "application/xml"})
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        runOnUiThread(() -> {
+            try {
+                startActivityForResult(pick, PICK);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "No window for choosing files", e);
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK || result != RESULT_OK || data == null) return;
+        List<Uri> uris = new ArrayList<>();
+        ClipData several = data.getClipData();
+        if (several != null) for (int i = 0; i < several.getItemCount(); i++) uris.add(several.getItemAt(i).getUri());
+        else if (data.getData() != null) uris.add(data.getData());
+        open(uris, false);
+    }
+
+    /** Where copies go. Without access to all files, an app can still keep any kind of file in Documents. */
+    private File library() {
+        boolean all = Environment.isExternalStorageManager();
+        File to = new File(Environment.getExternalStoragePublicDirectory(all ? Environment.DIRECTORY_PICTURES : Environment.DIRECTORY_DOCUMENTS), "TabRaw");
+        if (to.isDirectory() || to.mkdirs()) return to;
+        File own = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+        return own == null ? new File(home(), "Pictures") : own;
     }
 
     /** The picture itself where it can be reached, so that edits stay with it; otherwise a copy in the app's folder. */
@@ -396,6 +488,14 @@ public class MainActivity extends Activity implements Native.Listener {
             File f = new File(String.valueOf(uri.getPath())).getCanonicalFile();
             if (!f.canRead() || f.toPath().startsWith(getDataDir().getCanonicalFile().toPath())) throw new IOException("not readable");
             return f.getPath();
+        }
+        if (Environment.isExternalStorageManager() && DocumentsContract.isDocumentUri(this, uri)) {
+            try {
+                Uri media = MediaStore.getMediaUri(this, uri);
+                if (media != null) uri = media;
+            } catch (RuntimeException e) {
+                // From a cloud, or a drive that Android has not looked through.
+            }
         }
         String name = null;
         String[] columns = {MediaStore.MediaColumns.DATA, OpenableColumns.DISPLAY_NAME};
@@ -413,22 +513,31 @@ public class MainActivity extends Activity implements Native.Listener {
             }
         }
         if (name == null || name.isEmpty()) name = "picture";
-        File to = folder(new File(folderFor(Environment.DIRECTORY_PICTURES), "TabRaw")), file = new File(to, name);
+        File to = folder(library()), file = new File(to, name), part = new File(getCacheDir(), "arriving");
         try (InputStream in = getContentResolver().openInputStream(uri)) {
             if (in == null) throw new IOException("empty");
-            File part = new File(to, "." + name + ".part");
             Files.copy(in, part.toPath(), StandardCopyOption.REPLACE_EXISTING);
             for (int i = 1; file.exists() && !same(file, part); i++) {
                 int dot = name.lastIndexOf('.');
                 file = new File(to, dot > 0 ? name.substring(0, dot) + "-" + i + name.substring(dot) : name + "-" + i);
             }
-            Files.move(part.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            if (!file.exists()) {
+                try {
+                    Files.copy(part.toPath(), file.toPath());
+                } catch (IOException e) {
+                    file.delete(); // no room for all of it
+                    throw e;
+                }
+            }
+        } finally {
+            part.delete();
         }
         return file.getPath();
     }
 
     private static boolean same(File a, File b) throws IOException {
-        if (a.length() != b.length()) return false;
+        // One from before the app was installed anew can't be read any more.
+        if (a.length() != b.length() || !a.canRead()) return false;
         try (InputStream x = new java.io.BufferedInputStream(Files.newInputStream(a.toPath()), 1 << 16);
              InputStream y = new java.io.BufferedInputStream(Files.newInputStream(b.toPath()), 1 << 16)) {
             for (int c; (c = x.read()) >= 0; ) if (c != y.read()) return false;

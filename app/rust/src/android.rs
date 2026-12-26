@@ -216,23 +216,49 @@ pub extern "system" fn Java_io_github_theonlyrealagentp_tabraw_Native_run<'a>(
     }
 }
 
-/// Opens a picture or folder in the running program, on its own thread.
+/// Opens pictures or a folder in the program, which does it when it is ready. False while the program is still being loaded.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_theonlyrealagentp_tabraw_Native_open(mut env: JNIEnv, _class: JClass, path: JString) {
-    type Load = extern "C" fn(*const c_char, c_int, *mut c_int) -> i32;
-    type Idle = extern "C" fn(extern "C" fn(*mut c_void) -> c_int, *mut c_void) -> u32;
-    extern "C" fn load(path: *mut c_void) -> c_int {
-        let path = unsafe { CString::from_raw(path.cast()) };
-        if let Some(load) = symbol(c"libdarktable.so", c"dt_load_from_string") {
-            let load: Load = unsafe { std::mem::transmute(load) };
-            load(path.as_ptr(), 1, null_mut());
-        }
-        0
+pub extern "system" fn Java_io_github_theonlyrealagentp_tabraw_Native_open(mut env: JNIEnv, _class: JClass, paths: JObjectArray) -> jboolean {
+    type Open = extern "C" fn(*const *const c_char, c_int);
+    let Some(open) = symbol(c"libdarktable.so", c"dt_android_open") else { return 0 };
+    let open: Open = unsafe { std::mem::transmute(open) };
+    let mut list = Vec::new();
+    for i in 0..env.get_array_length(&paths).unwrap_or(0) {
+        let Ok(path) = env.get_object_array_element(&paths, i) else { return 1 };
+        let path = JString::from(path);
+        list.extend(env.get_string(&path).ok().and_then(|s| CString::new(String::from(s)).ok()));
+        let _ = env.delete_local_ref(path);
     }
-    let Some(path) = env.get_string(&path).ok().and_then(|s| CString::new(String::from(s)).ok()) else { return };
-    let Some(idle) = symbol(c"libglib-2.0.so", c"g_idle_add") else { return };
-    let idle: Idle = unsafe { std::mem::transmute(idle) };
-    idle(load, path.into_raw().cast());
+    let pointers: Vec<*const c_char> = list.iter().map(|p| p.as_ptr()).collect();
+    open(pointers.as_ptr(), pointers.len() as c_int);
+    1
+}
+
+static STORAGE: Mutex<Option<&'static CStr>> = Mutex::new(None);
+
+/// Where photos are, a line with name, tab and path each; nothing without access to all files.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_theonlyrealagentp_tabraw_Native_storage(mut env: JNIEnv, _class: JClass, places: JString) {
+    let new = env.get_string(&places).ok().and_then(|s| CString::new(String::from(s)).ok()).filter(|s| !s.is_empty());
+    let mut now = STORAGE.lock().unwrap();
+    // The program may still hold the last text, so it is never freed. It only changes with a memory card or a permission.
+    if now.as_deref() != new.as_deref() {
+        *now = new.map(|s| &*Box::leak(s.into_boxed_c_str()));
+    }
+}
+
+/// For the program: the text from above, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn tabraw_storage() -> *const c_char {
+    STORAGE.lock().unwrap().map_or(std::ptr::null(), |s| s.as_ptr())
+}
+
+/// For the program: lets the user choose photos in Android's own window.
+#[unsafe(no_mangle)]
+pub extern "C" fn tabraw_pick() {
+    if let Some(a) = &*ACTIVITY.lock().unwrap() {
+        a.call("onPick", "()V", |_| Ok(vec![]));
+    }
 }
 
 /// Something in a library that the program has loaded.
